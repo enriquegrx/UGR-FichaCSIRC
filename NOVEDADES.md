@@ -23,6 +23,8 @@ instalada aparece en el pie de la ventana.
 - **Mes**: un calendario donde se ve de un vistazo cómo va cada día. Los
   completos van rellenos; los que tienen horas por fichar, con una franja y la
   cifra en ámbar.
+- La **barra de arriba** (semana, «Tareas», «Por completar»…) **se queda fija**
+  aunque bajes por la página: en un portátil ya no se pierde de vista.
 - La **barra de arriba** se adapta a ventanas estrechas: los botones se quedan
   en su icono en vez de partirse en dos líneas.
 - **Exportar a CSV** pasa al menú *Archivo*.

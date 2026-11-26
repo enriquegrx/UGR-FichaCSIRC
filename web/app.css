@@ -211,6 +211,11 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--prima
 
 /* ---------- barra de semana ---------- */
 .barra-semana { display: flex; align-items: center; gap: 12px; }
+/* Se queda arriba al bajar por la pagina (en un portatil, con muchas favoritas,
+   la ventana no da para todo): la navegacion y «Tareas» siempre a mano. */
+.barra-semana { position: sticky; top: 0; z-index: 5; flex: none;
+  /* tapa el hueco de encima, para que no asome lo que pasa por debajo */
+  box-shadow: 0 -13px 0 var(--fondo), var(--sombra); }
 .barra-semana button { flex: none; white-space: nowrap; }     /* ni se encogen ni se parten en dos lineas */
 .barra-semana > button { position: relative; }
 .nav, .selector-vista { flex: none; }
