@@ -861,7 +861,7 @@
         ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
         bloqueo = bloquearAhora();
         ok(await hasta(() => document.querySelector(".bloqueo")), "no sale la pantalla del PIN");
-        await Promise.all([p1, p2]);
+        await hasta(() => r.length === 2);
         ok($("modal").hidden && JSON.stringify(r) === "[false,false]",
            `con el PIN a la vista: pregunta oculta=${$("modal").hidden}, respuestas ${JSON.stringify(r)}`);
         // la que se hace desde la propia pantalla del PIN (He olvidado el PIN) si sale
@@ -877,7 +877,7 @@
         ok(!document.querySelector(".bloqueo"), "no se desbloquea");
       } finally {
         a.pin_bloquear = bloquear; a.pin_estado = estadoPin; a.pin_comprobar = comprobarPin;
-        if (!$("modal").hidden) $("modal-no").click();
+        for (let i = 0; i < 4 && !$("modal").hidden; i++) { $("modal-no").click(); await espera(50); }
         document.querySelector(".bloqueo")?.remove();
         vigilarInactividad();
       }
@@ -898,6 +898,7 @@
         ok(document.activeElement === com, "el foco no está en Comentario: la prueba no vale");
         const p = preguntar("Confirmar", "¿Añadir 7h a 3 días?");
         ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
+        await espera(200);                     // se piensa la respuesta (pasa el cierre del blur)
         $("modal-si").click();
         await p;
         ok(document.activeElement === com, "el foco no vuelve a Comentario");
