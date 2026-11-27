@@ -443,12 +443,23 @@ def nombre_usuario():
     return _me().get("name", "")
 
 
+_DUR_FECHA = {"W": 168.0, "D": 24.0}
+_DUR_HORA = {"H": 1.0, "M": 1 / 60.0, "S": 1 / 3600.0}
+
+
 def _parse_horas(iso):
+    """'PT3H30M' -> 3.5; 'P1DT6H' -> 30 (como duracion() de la 4.0).
+
+    Semanas (168 h), dias (24 h), horas, minutos y segundos; anos y meses no
+    se cuentan (no tienen horas fijas). La M antes de la T es un mes."""
     if not iso:
         return 0.0
-    h = re.search(r"(\d+(?:\.\d+)?)H", iso)
-    m = re.search(r"(\d+(?:\.\d+)?)M", iso)
-    return (float(h.group(1)) if h else 0.0) + (float(m.group(1)) if m else 0.0) / 60.0
+    fecha, _, hora = str(iso).strip().upper().partition("T")
+    total = 0.0
+    for parte, unidades in ((fecha, _DUR_FECHA), (hora, _DUR_HORA)):
+        for num, u in re.findall(r"(\d+(?:[.,]\d+)?)([A-Z])", parte):
+            total += float(num.replace(",", ".")) * unidades.get(u, 0.0)
+    return round(total, 4)
 
 
 def _iso_dur(horas):

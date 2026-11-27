@@ -48,6 +48,18 @@ class TestDuraciones(unittest.TestCase):
         self.assertEqual(core._parse_horas(""), 0.0)
         self.assertEqual(core._parse_horas(None), 0.0)
 
+    def test_parse_horas_con_dias_y_semanas(self):
+        # ProyectosTIC pasa a dias lo que llega a 24 h (igual que duracion() en Rust)
+        self.assertEqual(core._parse_horas("P1DT6H"), 30.0)
+        self.assertEqual(core._parse_horas("P1D"), 24.0)
+        self.assertEqual(core._parse_horas("P1W"), 168.0)
+        self.assertEqual(core._parse_horas("P1W1DT8H"), 200.0)
+        self.assertEqual(core._parse_horas("P2DT30M"), 48.5)
+        self.assertEqual(core._parse_horas("PT1H30M36S"), 1.51)
+        self.assertEqual(core._parse_horas("PT1.5H"), 1.5)
+        # la M antes de la T es un mes, no minutos
+        self.assertEqual(core._parse_horas("P1M"), 0.0)
+
     def test_iso_dur(self):
         self.assertEqual(core._iso_dur(7), "PT7H")
         self.assertEqual(core._iso_dur(3.5), "PT3H30M")
