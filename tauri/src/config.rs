@@ -214,8 +214,12 @@ fn modificar_en<R>(ruta: &Path, danado_vale_vacio: bool, f: impl FnOnce(&mut Map
             Err(e) => return Err(e.mensaje),
         }
     } else {
-        if let Some(dir) = ruta.parent() {
-            let _ = crear_carpeta_privada(dir);
+        // la carpeta solo la crea quien escribe una config COMPLETA (el
+        // asistente); un cambio suelto sin config no debe dejar una a medias
+        if danado_vale_vacio {
+            if let Some(dir) = ruta.parent() {
+                let _ = crear_carpeta_privada(dir);
+            }
         }
         Map::new()
     };
