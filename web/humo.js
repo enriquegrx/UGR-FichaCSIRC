@@ -68,6 +68,18 @@
       ok(/Versión/.test(document.querySelector(".bloqueo").innerText), "sin versión");
       ok(dias().length === 0, "la semana se pintó antes de desbloquear");
     });
+    await prueba("«He olvidado el PIN» pregunta por encima de la pantalla del PIN", async () => {
+      const olvido = [...document.querySelectorAll(".bloqueo button")].find((b) => b.textContent.includes("olvidado"));
+      ok(olvido, "sin «He olvidado el PIN»");
+      olvido.click();
+      const modal = document.getElementById("modal"), si = document.getElementById("modal-si");
+      ok(await hasta(() => !modal.hidden), "no pregunta");
+      const r = si.getBoundingClientRect();
+      const encima = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      ok(encima === si || si.contains(encima), `la pregunta queda tapada por: ${encima?.className || encima?.tagName}`);
+      teclado("Escape");
+      ok(await hasta(() => modal.hidden) && document.querySelector(".bloqueo"), "Escape no cancela");
+    });
     await prueba("PIN incorrecto avisa y el bueno entra", async () => {
       const pin = document.querySelector(".pin-campo"), f = document.querySelector(".bloqueo-caja");
       pin.value = "0000"; f.requestSubmit();
@@ -739,8 +751,27 @@
       ok(await hasta(() => !a.hidden), "no avisa del cierre de mes");
       ok(a.querySelector(".dias-mes button"), "sin enlaces a los días");
       ok([...a.querySelectorAll("button")].some((b) => b.textContent === "Completar ahora"), "sin «Completar ahora»");
-      a.querySelector(".cerrar-aviso").click();
-      ok(a.hidden, "la X no lo cierra");
+      // tras un cambio de datos (fichar, borrar, deshacer), el aviso a la vista se vuelve a pedir
+      const api_ = api(), mes = api_.mes_pendiente;
+      let pedidos = 0;
+      api_.mes_pendiente = (...x) => { pedidos++; return mes(...x); };
+      try {
+        await espera(500);                     // que no llegue ahora una carga pedida antes (la dejaria sin efecto)
+        await cargarSemana();
+        ok(await hasta(() => pedidos >= 1, 4000), "tras recargar los datos el aviso de cierre de mes no se pone al día");
+      } finally { api_.mes_pendiente = mes; }
+      // la X mientras se pone al dia (la respuesta ya en camino): no vuelve a salir
+      let soltar = null;
+      api_.mes_pendiente = async (...x) => { const r = await mes(...x); await new Promise((s) => { soltar = s; }); return r; };
+      try {
+        refrescarAvisos(0);                    // (y quita el que quedara pendiente)
+        ok(await hasta(() => soltar), "el aviso a la vista no se pone al día");
+        a.querySelector(".cerrar-aviso").click();
+        ok(a.hidden, "la X no lo cierra");
+        soltar();
+        await espera(100);
+        ok(a.hidden, "cerrado mientras se ponía al día, vuelve a salir");
+      } finally { api_.mes_pendiente = mes; soltar?.(); }
       await avisarCierreMes();
       ok(a.hidden, "vuelve a salir tras cerrarlo");
     });
@@ -823,11 +854,123 @@
       document.querySelector('[data-panel="form"] h2').click();
       ok(!document.querySelector('[data-panel="form"]').classList.contains("minimizado"), "el título no la abre");
     });
+    await prueba("dos preguntas a la vez: la segunda espera su turno y las dos se contestan", async () => {
+      const r = [];
+      const p1 = avisar("Primera", "uno").then((v) => r.push(["1", v]));
+      const p2 = preguntar("Segunda", "dos").then((v) => r.push(["2", v]));
+      ok(await hasta(() => !$("modal").hidden) && $("modal-titulo").textContent === "Primera", "la segunda pisa a la primera");
+      $("modal-si").click();
+      ok(await hasta(() => r.length === 1 && $("modal-titulo").textContent === "Segunda" && !$("modal").hidden),
+         "tras contestar la primera no sale la segunda");
+      $("modal-no").click();
+      await Promise.all([p1, p2]);
+      ok(JSON.stringify(r) === JSON.stringify([["1", true], ["2", false]]) && $("modal").hidden, `respuestas: ${JSON.stringify(r)}`);
+    });
+    await prueba("al bloquear, la pregunta abierta y las que esperan turno no quedan sobre la pantalla del PIN", async () => {
+      const a = api(), bloquear = a.pin_bloquear, estadoPin = a.pin_estado, comprobarPin = a.pin_comprobar;
+      a.pin_bloquear = async () => ({ bloqueada: true });
+      a.pin_estado = async () => ({ activo: true, desbloqueada: false, tema: "sistema" });
+      a.pin_comprobar = async () => ({ ok: true });
+      let bloqueo = null;
+      try {
+        const r = [];
+        const p1 = preguntar("Confirmar", "¿Seguro que quieres eliminar estos 5 apuntes?").then((v) => r.push(v));
+        const p2 = avisar("Algo ha fallado", "en cola").then((v) => r.push(v));
+        ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
+        bloqueo = bloquearAhora();
+        ok(await hasta(() => document.querySelector(".bloqueo")), "no sale la pantalla del PIN");
+        await hasta(() => r.length === 2);
+        ok($("modal").hidden && JSON.stringify(r) === "[false,false]",
+           `con el PIN a la vista: pregunta oculta=${$("modal").hidden}, respuestas ${JSON.stringify(r)}`);
+        // la que se hace desde la propia pantalla del PIN (He olvidado el PIN) si sale
+        const p3 = preguntar("He olvidado el PIN", "¿Borrar la configuración?");
+        ok(await hasta(() => !$("modal").hidden && $("modal-titulo").textContent === "He olvidado el PIN"),
+           "tras bloquear, la pregunta de la pantalla del PIN no sale");
+        $("modal-no").click();
+        ok((await p3) === false, "la pregunta de la pantalla del PIN no se contesta");
+        const capa = document.querySelector(".bloqueo");
+        capa.querySelector(".pin-campo").value = "1234";
+        capa.querySelector("form").requestSubmit();
+        await bloqueo;
+        ok(!document.querySelector(".bloqueo"), "no se desbloquea");
+      } finally {
+        a.pin_bloquear = bloquear; a.pin_estado = estadoPin; a.pin_comprobar = comprobarPin;
+        for (let i = 0; i < 4 && !$("modal").hidden; i++) { $("modal-no").click(); await espera(50); }
+        document.querySelector(".bloqueo")?.remove();
+        vigilarInactividad();
+      }
+    });
+    await prueba("al cerrar una pregunta el foco vuelve al campo, sin abrir su lista", async () => {
+      const com = $("comentario"), caja = $("lista-comentarios"), wp = resolverTarea();
+      const a = api(), comentarios = a.comentarios_tareas, valor = com.value, auto = st.comAuto;
+      ok(wp != null, "sin tarea elegida en el formulario");
+      a.comentarios_tareas = () => Promise.resolve({ por_tarea: { [wp]: ["Revisión de copias", "Certificados"] } });
+      comTareas.mapa = null;
+      // sin ventana, focus() no avisa: el campo avisa a mano, como con ventana
+      com.focus = function () { HTMLElement.prototype.focus.call(this); this.dispatchEvent(new FocusEvent("focus")); };
+      try {
+        com.value = ""; st.comAuto = "";
+        com.focus();
+        ok(await hasta(() => !caja.hidden), "al entrar en Comentario no abre su lista: la prueba no vale");
+        listaCom.cerrar();                     // lo que hace anadir() antes de preguntar
+        ok(document.activeElement === com, "el foco no está en Comentario: la prueba no vale");
+        const p = preguntar("Confirmar", "¿Añadir 7h a 3 días?");
+        ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
+        await espera(200);                     // se piensa la respuesta (pasa el cierre del blur)
+        $("modal-si").click();
+        await p;
+        ok(document.activeElement === com, "el foco no vuelve a Comentario");
+        await espera(200);
+        ok(caja.hidden, "al volver de la pregunta se abre otra vez la lista de comentarios");
+      } finally {
+        delete com.focus;
+        a.comentarios_tareas = comentarios; comTareas.mapa = null;
+        com.value = valor; st.comAuto = auto;
+        listaCom.cerrar(); com.blur();
+      }
+    });
     await prueba("tamaño de letra y tema", async () => {
       teclado("+", { ctrlKey: true });
       ok(document.documentElement.style.zoom === "1.1", "Ctrl+ no amplía");
       teclado("0", { ctrlKey: true });
       ok(document.documentElement.style.zoom === "", "Ctrl+0 no restaura");
+      // Ctrl + «+» con el foco en un dia: amplia, sin abrir su menu de añadir
+      dias()[0].focus();
+      dias()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "+", ctrlKey: true, bubbles: true, cancelable: true }));
+      ok(document.documentElement.style.zoom === "1.1" && $("menu").hidden, "Ctrl+ en un día abre su menú");
+      aplicarZoom(1, false);
+      // la barra de la semana responde a su sitio, no a la ventana: con el
+      // texto ampliado los botones se quedan en su icono y el titulo no se monta
+      const rot = () => getComputedStyle(document.querySelector("#b-estad .rot")).position;
+      const raf = () => espera(100);           // (requestAnimationFrame no llega sin ventana)
+      try {
+        ok(rot() !== "absolute", "sin zoom, en 1440 px, los botones ya van sin rótulo: la prueba no vale");
+        aplicarZoom(1.4, false);
+        await raf();
+        ok(rot() === "absolute", "con el texto al 140 % los botones de la barra siguen con su rótulo");
+        const t = $("titulo-semana").getBoundingClientRect();
+        const otros = [...document.querySelectorAll(".barra-semana > .nav, .barra-semana > .selector-vista, .barra-semana > button, .barra-semana > .ancla-aviso")]
+          .filter((b) => b.offsetParent).map((b) => b.getBoundingClientRect());
+        const pisa = (b) => b.left < t.right - 1 && t.left < b.right - 1 && b.top < t.bottom - 1 && t.top < b.bottom - 1;
+        ok(otros.length >= 5 && !otros.some(pisa), "con el texto al 140 % el título de la semana se monta sobre los botones");
+        // con la barra fija medida: lo que se pega debajo sabe su alto
+        const altoBarra = () => document.querySelector("main").style.getPropertyValue("--alto-barra");
+        ok(await hasta(() => altoBarra() === `${document.querySelector(".barra-semana").offsetHeight}px`),
+           `--alto-barra (${altoBarra()}) no es el alto de la barra (${document.querySelector(".barra-semana").offsetHeight}px)`);
+        // los menus salen junto a su boton (el zoom no los desplaza)
+        aplicarZoom(1.25, false);
+        await raf();
+        const ver = document.querySelector('.menubar [data-menu="ver"]');
+        ver.click();
+        const rb = ver.getBoundingClientRect(), rm = $("menu").getBoundingClientRect();
+        ok(Math.abs(rm.left - rb.left) < 3 && Math.abs(rm.top - (rb.bottom + 2)) < 3,
+           `con zoom el menú sale desplazado: botón ${Math.round(rb.left)},${Math.round(rb.bottom)} · menú ${Math.round(rm.left)},${Math.round(rm.top)}`);
+        cerrarMenu();
+      } finally {
+        cerrarMenu();
+        aplicarZoom(1, false);
+        await raf();
+      }
       const claro = getComputedStyle(document.body).backgroundColor;
       aplicarTema("oscuro");
       ok(getComputedStyle(document.body).backgroundColor !== claro, "el tema oscuro no cambia el fondo");
@@ -841,6 +984,29 @@
       ok(await hasta(() => $("estadisticas").querySelector(".pills-periodo button.activo")?.textContent === "Anual"), "no se abre en la vista anual");
       ok(!$("b-resumen"), "sigue el botón Resumen (ahora es el «cómo va» de Estadísticas)");
       ok(await hasta(() => $("estadisticas").querySelector(".estad-comova .comova-estado")), "no se ve «cómo va»");
+      // F5 recarga el panel (como ⟳) y no pone el título de la semana; Alt+1 no marca fichas que no se ven
+      const tituloEstad = $("titulo-semana").textContent, marcadosEstad = [...st.marcados].join();
+      teclado("F5");
+      await espera(400);
+      ok(await hasta(() => !$("estadisticas").hidden && $("titulo-semana").textContent === tituloEstad),
+         `F5 cambia el título de Estadísticas: «${$("titulo-semana").textContent}» (era «${tituloEstad}»)`);
+      ok(!/Cargando semana/.test($("estado").textContent), "F5 en Estadísticas carga la semana");
+      teclado("1", { altKey: true });
+      ok([...st.marcados].join() === marcadosEstad, "Alt+1 marca un día en Estadísticas");
+      // ni Supr borra apuntes seleccionados que no se ven, ni Ctrl+V pega en dias ocultos
+      const selEstad = st.seleccion, portaEstad = st.portapapeles;
+      try {
+        st.seleccion = new Set([`${st.lunes}|1`]);
+        st.portapapeles = { iso: "2000-01-01", texto: "Lunes 1/1", apuntes: [] };
+        teclado("Delete");
+        teclado("v", { ctrlKey: true });
+        await espera(200);
+        ok($("modal").hidden && !dlg(), "Supr o Ctrl+V actúan en Estadísticas sobre lo que no se ve");
+      } finally {
+        st.seleccion = selEstad; st.portapapeles = portaEstad;
+        if (!$("modal").hidden) $("modal-no").click();
+        cerrarTodo();
+      }
       // un dia por completar: a su semana, con el dia marcado
       $("estadisticas").querySelector(".chip-dia").click();
       ok(await hasta(() => $("estadisticas").hidden && document.querySelector(".dia.marcado")), "el día por completar no lleva al día");
@@ -870,6 +1036,12 @@
       ok(await hasta(() => !$("estadisticas").hidden && $("estadisticas").querySelector(".pend-dia")), "no se ve la lista de días");
       ok(getComputedStyle($("seccion-dias")).display === "none", "las fichas siguen a la vista");
       const p = $("estadisticas");
+      // su barra de acciones se pega debajo de la de la semana (que tambien es fija), no detras
+      const altoBarra = document.querySelector(".barra-semana").offsetHeight;
+      ok(altoBarra > 20 && await hasta(() => getComputedStyle(p.querySelector(".pend-barra")).top === `${altoBarra}px`),
+         `la barra de acciones se pega en ${getComputedStyle(p.querySelector(".pend-barra")).top}, no bajo la de la semana (${altoBarra}px)`);
+      ok(parseFloat(getComputedStyle(document.querySelector("main")).scrollPaddingTop) >= altoBarra,
+         "el foco puede quedar debajo de la barra fija (sin scroll-padding)");
       // fichas de los meses: la del año y 12 meses; la elegida filtra la lista
       ok(p.querySelectorAll(".pend-ficha").length === 13, "no salen las 13 fichas (año y meses)");
       p.querySelector(".pend-ficha.anual").click();
@@ -1929,6 +2101,21 @@
         ok(await hasta(() => st.dias[0]?.iso === sumarDias(lunesReal, 14)), "no pinta la semana de «Fichar hoy»");
         await espera(300);
         ok(n.semana === antes.semana + 1, `«Fichar hoy» cargó la semana ${n.semana - antes.semana} veces`);
+        // con un dialogo abierto no se recarga por debajo, pero queda pendiente:
+        // al cerrarlo se recarga (antes, la vista se quedaba con el «hoy» de ayer)
+        const antes2 = { ...n };
+        dlgAtajos();
+        ok(await hasta(() => dlg()), "no abre el diálogo");
+        window.hoyIso = () => sumarDias(real(), 15);
+        window.dispatchEvent(new Event("focus"));
+        await espera(300);
+        ok(n.semana === antes2.semana && st.hoyDia === sumarDias(real(), 15), "con un diálogo abierto recarga por debajo (o no ve el día nuevo)");
+        cerrarTodo();
+        ok(await hasta(() => n.semana === antes2.semana + 1), "al cerrar el diálogo no se hace la recarga que quedó pendiente");
+        await espera(300);
+        window.dispatchEvent(new Event("focus"));
+        await espera(300);
+        ok(n.semana === antes2.semana + 1, "la recarga pendiente se repite");
       } finally {
         window.hoyIso = real;
         a.semana = semana; a.semana_anterior_pendiente = sem; a.mes_pendiente = mes; a.por_completar = pend;
@@ -2004,6 +2191,30 @@
         ok(n === 1, `dos marcas seguidas hicieron ${n} consultas`);
       } finally {
         a.por_completar = pend; a.bandeja_pendientes = bandeja;
+      }
+    });
+    await prueba("una marca local mientras llega la semana (VPN lenta) no deja la semana con los datos viejos", async () => {
+      await aLaSemanaDeHoy();
+      const a = api(), semana = a.semana, repintar = a.repintar, pv = pintarVista;
+      let soltar = null;
+      const pintadas = [];
+      a.semana = async (...x) => { const r = await semana(...x); await new Promise((s) => { soltar = s; }); return { ...r, _de: "red" }; };
+      a.repintar = async (...x) => ({ ...(await repintar(...x)), _de: "cache" });
+      pintarVista = (d, ...x) => { pintadas.push(d._de); return pv(d, ...x); };
+      try {
+        const carga = cargarSemana();               // F5, o la recarga tras añadir un apunte
+        ok(await hasta(() => soltar), "la semana no se pide");
+        await repintarLocal();                      // se marca guardia entretanto: se ve ya
+        ok(pintadas.join() === "cache", `la marca no se pinta mientras llega la semana: ${pintadas.join()}`);
+        soltar();
+        await carga;
+        ok(pintadas.includes("red"), `la semana que llega de la red se descarta: ${pintadas.join()}`);
+        // y despues, otra vez desde la cache (ya con lo de la red y la marca)
+        ok(await hasta(() => pintadas.join() === "cache,red,cache"), `pintadas: ${pintadas.join()}`);
+      } finally {
+        a.semana = semana; a.repintar = repintar; pintarVista = pv;
+        soltar?.();
+        await espera(300);
       }
     });
     await prueba("Permisos sin conexión: no da «0:00 imputadas» por bueno y dice que enseña la última lectura", async () => {
@@ -2260,6 +2471,10 @@
         ok(await hasta(() => dia(dA(0))?.apuntes.length === 1), "el + no añade al día marcado");
         hechos++;
         ok(dia(dA(0)).apuntes[0].horas === 7 && String(dia(dA(0)).apuntes[0].wp_id) === String(suelta.id), "no añade lo que le falta al día");
+        // la que no es habitual, con la actividad que le pondria el formulario (no sin ninguna)
+        const actSuelta = (await a.actividades(suelta.id)).preferida;
+        ok(dia(dA(0)).apuntes[0].actividad === actSuelta,
+           `el + de una favorita suelta no lleva su actividad: «${dia(dA(0)).apuntes[0].actividad}» (debía ser «${actSuelta}»)`);
         marcar(dA(0));
         fila(suelta.id).querySelector(".fav-mas").click();       // ya esta completo: nada que añadir
         ok(await hasta(() => !modal().hidden) && /Nada que añadir/.test($("modal-titulo").textContent), "a un día completo no avisa");
@@ -2297,6 +2512,7 @@
         ok(anadidos === 2 && dia(dA(1)).reg === 7 && dia(dA(2)).reg === 7 && dia(dA(0)).apuntes.length === 1,
            `no deja cada día completo: ${dia(dA(1)).reg} y ${dia(dA(2)).reg} (llamadas: ${anadidos})`);
         ok(await hasta(() => $("estado").textContent.includes("añadida a 2 días")), `la barra dice: ${$("estado").textContent}`);
+        ok(dia(dA(2)).apuntes[0].actividad === actSuelta, "a varios días, la favorita suelta va sin su actividad");
 
         // ---- la estrella la quita ahi mismo, y se puede deshacer (vuelve a su sitio)
         const orden = st.favLista.map((t) => t.id).join(), n = st.favLista.length;
@@ -2311,6 +2527,21 @@
         [...aviso.querySelectorAll("button")].find((b) => b.textContent === "Deshacer").click();
         ok(await hasta(() => st.favLista.map((t) => t.id).join() === orden), `Deshacer no la devuelve a su sitio: ${st.favLista.map((t) => t.id).join()}`);
         ok(aviso.hidden && fila(suelta.id) && filas().map((x) => x.dataset.id).join() === orden, "tras Deshacer la pestaña no queda como estaba");
+        // con ese aviso a la vista, Ctrl+Z hace lo mismo que su «Deshacer» (no deshace apuntes)
+        const deshacerMotor = a.deshacer;
+        let deshechos = 0;
+        a.deshacer = (...x) => { deshechos++; return deshacerMotor(...x); };
+        try {
+          ponerDeshacer(1, "algo");            // hay apuntes que deshacer: Ctrl+Z podria ir a por ellos
+          fila(suelta.id).querySelector(".fav-estrella").click();
+          ok(await hasta(() => !fila(suelta.id) && !aviso.hidden), "la estrella no la quita (2.ª vez)");
+          teclado("z", { ctrlKey: true });
+          ok(await hasta(() => st.favLista.map((t) => t.id).join() === orden), "Ctrl+Z con el aviso de la favorita no la devuelve");
+          ok(deshechos === 0 && aviso.hidden, `Ctrl+Z deshizo apuntes en vez de la favorita (${deshechos})`);
+        } finally {
+          a.deshacer = deshacerMotor;
+          ponerDeshacer(0);
+        }
 
         // ---- se recuerda: al volver a abrir, la pestaña que se dejo
         ok((await a.inicio()).pestana_tareas === "favoritas", "la pestaña elegida no queda guardada");
@@ -2350,6 +2581,116 @@
         ocultarAviso();
         estado("");
         await espera(300);
+      }
+    });
+    await prueba("«+» de dos habituales seguidas: cada una con su tarea, sus horas y su actividad", async () => {
+      const a = api(), actividades = a.actividades;
+      const antes = { lunes: st.lunes, marcados: st.marcados, tarea: $("tarea").value, horas: $("horas").value, horasAuto: st.horasAuto };
+      const filas = st.habituales?.filas || [];
+      const f1 = filas.find((f) => f.actividad);
+      const distinta = (f) => f1 && Number(f.wp_id) !== Number(f1.wp_id) && f.tipico !== f1.tipico;
+      const f2 = filas.find((f) => distinta(f) && f.actividad && f.actividad !== f1.actividad) || filas.find(distinta);
+      const D = sumarDias(st.hoyLunes, 70);           // una semana vacia, lejos de las demas pruebas
+      let creados = [];
+      // las actividades de f1 no llegan hasta soltarlas (ProyectosTIC por VPN)
+      let soltarF1 = null;
+      const lentaF1 = () => {
+        const listo = new Promise((s) => { soltarF1 = s; });
+        a.actividades = (id) => (Number(id) === Number(f1.wp_id) ? listo.then(() => actividades(id)) : actividades(id));
+      };
+      try {
+        ok(f1 && f2, "hacen falta dos habituales de tareas y horas distintas");
+        st.lunes = D; await cargarSemana();
+        st.marcados = new Set([D]); pintarMarcados();
+        // la primera tarda en contestar: la segunda se pulsa entretanto y acaba antes
+        lentaF1();
+        const p1 = usarHabitual(f1, true);
+        await usarHabitual(f2, true);
+        soltarF1();
+        await p1;
+        await cargarSemana();
+        creados = st.dias.find((d) => d.iso === D).apuntes;
+        ok(creados.length === 2, `se añadieron ${creados.length} apuntes y no los dos`);
+        for (const ap of creados) {
+          const f = [f1, f2].find((x) => String(x.wp_id) === String(ap.wp_id));
+          ok(f && ap.horas === f.tipico && (!f.actividad || ap.actividad === f.actividad),
+             `se registró ${ap.wp_id} con ${ap.horas}h y «${ap.actividad}»: no son las suyas`);
+        }
+        ok($("tarea").value === antes.tarea, "el «+» de una habitual cambia el formulario");
+
+        // si llega con otro apunte en marcha, no se pierde sin decirlo
+        lentaF1();
+        const p2 = usarHabitual(f1, true);
+        await espera(50);
+        st.ocupado = true;
+        soltarF1();
+        ok(await hasta(() => !$("modal").hidden && /otro apunte en marcha/.test($("modal-texto").textContent)),
+           "el «+» que llega con otro apunte en marcha se pierde sin avisar");
+        st.ocupado = false;
+        $("modal-si").click();
+        await p2;
+        await cargarSemana();
+        ok(st.dias.find((d) => d.iso === D).apuntes.length === 2, "con otro apunte en marcha, se añadió igual");
+
+        // sin «+» (rellenar el formulario), con la primera lenta: queda la ultima elegida
+        lentaF1();
+        const q1 = usarHabitual(f1);
+        ok(await hasta(() => resolverTarea() === Number(f1.wp_id)), "el formulario no se rellena con la primera");
+        await usarHabitual(f2);
+        soltarF1();
+        await q1;
+        ok(resolverTarea() === Number(f2.wp_id), `el formulario queda con la tarea ${resolverTarea()} y no con la última elegida`);
+        ok(!f2.actividad || $("actividad").value === f2.actividad, `la actividad queda «${$("actividad").value}» y no la de la última elegida`);
+        ok($("horas").value === fmtHoras(f2.tipico), `las horas quedan «${$("horas").value}» y no las de la última elegida`);
+      } finally {
+        a.actividades = actividades;
+        st.ocupado = false;
+        if (!$("modal").hidden) $("modal-si").click();
+        if (creados.length) await a.eliminar(creados.map((ap) => ({ fecha: D, id: ap.id, destino: "op" })));
+        st.lunes = antes.lunes; st.marcados = antes.marcados;
+        await cargarSemana();
+        pintarMarcados();
+        $("tarea").value = antes.tarea; await elegirTarea();
+        $("horas").value = antes.horas; st.horasAuto = antes.horasAuto;
+        ocultarAviso();
+      }
+    });
+    await prueba("«+» de una favorita en un día de guardia: el comentario de guardia, como el «+» de una habitual", async () => {
+      const a = api(), anadirApi = a.anadir, comprobar = a.comprobar, marcados = st.marcados;
+      const t = st.favLista[0];
+      const d = st.dias.find((x) => x.estado !== "error" && (x.falta || 0) > 0.001);
+      let usado = null;
+      a.comprobar = () => Promise.resolve({ avisos: [] });
+      a.anadir = (_dias, _wp, _h, comentario) => { usado = comentario; return Promise.resolve({ creados: 0, saltados: 0, errores: 0, ultimo: "" }); };
+      try {
+        ok(t && d && st.ini.comentario_guardia, "hacen falta una favorita, un día con horas por poner y el comentario de guardia");
+        d.guardia = true;
+        st.marcados = new Set([d.iso]);
+        await anadirFavorita(t);
+        ok(usado === st.ini.comentario_guardia, `el «+» de la favorita propone «${usado}» y no el de guardia`);
+      } finally {
+        a.anadir = anadirApi; a.comprobar = comprobar;
+        if (!$("modal").hidden) $("modal-si").click();
+        st.marcados = marcados;
+        await cargarSemana();                   // (y d.guardia vuelve a ser la de verdad)
+        pintarMarcados();
+        estado("");
+      }
+    });
+    await prueba("bloqueo por inactividad: «Nunca» lo apaga de verdad", async () => {
+      const pin = st.ini.pin;
+      try {
+        st.ini.pin = { ...pin, activo: true, auto_min: 15 };
+        vigilarInactividad();
+        ok(inactividadT !== null, "con 15 minutos no arma el temporizador");
+        st.ini.pin = { ...st.ini.pin, auto_min: 0 };     // «Nunca (solo al abrir)»
+        vigilarInactividad();
+        document.dispatchEvent(new MouseEvent("mousemove"));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+        ok(inactividadT === null, "con «Nunca», mover el ratón vuelve a armar el bloqueo");
+      } finally {
+        st.ini.pin = pin;
+        vigilarInactividad();
       }
     });
     await prueba("Mis favoritas (Gestionar…): se ordenan, se quitan y se añaden; el orden es el de la pestaña y el del campo Tarea", async () => {

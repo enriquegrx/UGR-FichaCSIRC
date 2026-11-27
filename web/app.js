@@ -50,6 +50,7 @@ const ZOOMS = [0.8, 0.9, 1, 1.1, 1.25, 1.4];
 function aplicarZoom(z, guardar = true) {
   st.zoom = z;
   document.documentElement.style.zoom = z === 1 ? "" : String(z);
+  medirBarra();                         // con otra letra la barra puede ir en una linea o en dos
   if (guardar) {
     llamar("guardar_zoom", z).catch(() => {});
     estado(z === 1 ? "Tamaño de letra normal." : `Tamaño de letra: ${Math.round(z * 100)} %.`);
@@ -60,33 +61,48 @@ function cambiarZoom(delta) {
   aplicarZoom(ZOOMS[i]);
 }
 
+// El alto de la barra fija de la semana, en --alto-barra (en main): la barra
+// de acciones de «Por completar» se pega justo debajo y el foco por teclado no
+// se queda tapado (scroll-padding). offsetHeight no lleva el zoom de <html>,
+// como el CSS. Cambia con el ancho (en dos lineas) y con el tamaño de letra.
+function medirBarra() {
+  const b = document.querySelector(".barra-semana");
+  document.querySelector("main").style.setProperty("--alto-barra", `${b.offsetHeight}px`);
+}
+new ResizeObserver(medirBarra).observe(document.querySelector(".barra-semana"));
+
 // ---------------------------------------------------------------- bloqueo por inactividad
 
-// Con PIN: pasados N minutos sin tocar la app, se vuelve a pedir.
-let inactividadT = null;
+// Con PIN: pasados N minutos sin tocar la app, se vuelve a pedir. Los minutos
+// se leen en cada movimiento (cambian desde la ventana del PIN, y «Nunca» los
+// pone a 0); los oyentes se ponen una sola vez.
+let inactividadT = null, inactividadOyendo = false;
+function reiniciarInactividad() {
+  clearTimeout(inactividadT);
+  inactividadT = null;
+  const min = st.ini?.pin?.activo ? st.ini.pin.auto_min : 0;
+  if (min) inactividadT = setTimeout(bloquearAhora, min * 60 * 1000);
+}
 function vigilarInactividad() {
   // se llama al arrancar y cada vez que el PIN se activa, cambia o se quita:
   // el boton Bloquear de la cabecera dice que va a hacer
   $("b-bloquear").title = st.ini?.pin?.activo
     ? "Bloquear FichaCSIRC: pide el PIN para volver a entrar (Ctrl+L)"
     : "Bloquear FichaCSIRC: hace falta un PIN, y aún no lo tienes. Pulsa para activarlo (Ctrl+L)";
-  const min = st.ini?.pin?.activo ? st.ini.pin.auto_min : 0;
-  clearTimeout(inactividadT);
-  if (!min) return;
-  const reiniciar = () => {
-    clearTimeout(inactividadT);
-    inactividadT = setTimeout(bloquearAhora, min * 60 * 1000);
-  };
-  for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
-    document.addEventListener(ev, reiniciar, { passive: true });
+  if (!inactividadOyendo) {
+    inactividadOyendo = true;
+    for (const ev of ["mousemove", "mousedown", "keydown", "wheel", "touchstart"]) {
+      document.addEventListener(ev, reiniciarInactividad, { passive: true });
+    }
   }
-  reiniciar();
+  reiniciarInactividad();
 }
 async function bloquearAhora() {
   if (document.querySelector(".bloqueo")) return;
   const r = await llamar("pin_bloquear").catch(() => ({}));
   if (!r.bloqueada) return;
   cerrarMenu();
+  cancelarPreguntas();                     // la que estuviera abierta no queda sobre el PIN
   if (await desbloquear()) { cambioDeDia({ recargar: false }); await cargarSemana(); vigilarInactividad(); }
   else location.href = "configurar.html";
 }
@@ -111,10 +127,13 @@ async function salirDeLaApp() {
 
 // ---------------------------------------------------------------- semana anterior incompleta
 
-async function avisarSemanaAnterior() {
+// soloSiVisible (al ponerlo al dia): si se ha cerrado mientras llegaba la
+// respuesta, se queda cerrado.
+async function avisarSemanaAnterior({ soloSiVisible = false } = {}) {
   let r;
   try { r = await api().semana_anterior_pendiente(); } catch (_e) { return; }
   const a = $("aviso-semana");
+  if (soloSiVisible && a.hidden) return;
   if (!r) { a.hidden = true; return; }
   a.replaceChildren(
     el("span", { class: "aviso-semana-texto", text: r.texto }),
@@ -161,10 +180,11 @@ function pintarAvisoConexion(datos) {
 
 // Ultimos dias del mes (y primeros del siguiente): los dias del mes que
 // quedan con huecos, cada uno con su enlace. La X lo calla hasta manana.
-async function avisarCierreMes() {
+async function avisarCierreMes({ soloSiVisible = false } = {}) {
   let r;
   try { r = await api().mes_pendiente(); } catch (_e) { return; }
   const a = $("aviso-mes");
+  if (soloSiVisible && a.hidden) return;   // cerrado mientras llegaba (como el de la semana)
   if (!r) { a.hidden = true; return; }
   const ir = (iso) => {
     if (st.vista !== "semana") { st.vista = "semana"; pintarSelectorVista(); llamar("guardar_vista", "semana").catch(() => {}); }
@@ -231,6 +251,10 @@ async function informarLote(r, { hecho, nada, saltados = (n) => ` Saltados ${n} 
 // Tras borrar, editar, mover o anadir: un aviso abajo con su "Deshacer" (mas a
 // la vista que el boton del panel, que sigue ahi, igual que Ctrl+Z).
 let avisoT = null;
+// Si el aviso de abajo deshace otra cosa que no son apuntes (quitar una
+// favorita), lo que hace su «Deshacer»: Ctrl+Z, con el aviso a la vista, hace
+// eso mismo y no toca los apuntes.
+let avisoDeshace = null;
 // El boton grande de arriba (caja Dias): visible solo si hay algo que
 // deshacer, con cuantos cambios quedan y cual sera el siguiente.
 function ponerDeshacer(quedan, siguiente = "") {
@@ -245,6 +269,7 @@ function trasCambio(r, texto) {
   if (r.quedan !== undefined) ponerDeshacer(r.quedan, r.siguiente);   // la pila sigue aunque esta accion no entre
   if (!r.puede_deshacer) { ocultarAviso(); return; }
   if (r.quedan === undefined) ponerDeshacer(1);
+  avisoDeshace = null;
   const a = $("aviso-deshacer");
   a.replaceChildren(el("span", { text: texto }),
     el("button", { class: "enlace", text: "Deshacer", onclick: () => deshacer() }),
@@ -256,6 +281,7 @@ function trasCambio(r, texto) {
 }
 function ocultarAviso() {
   clearTimeout(avisoT);
+  avisoDeshace = null;
   $("aviso-deshacer").hidden = true;
 }
 // Tras crear una tarea en ProyectosTIC: lo dice abajo, con un enlace para
@@ -267,6 +293,7 @@ function avisoTareaCreada(t, aviso = "") {
 // Lo mismo tras modificar o duplicar: el texto, y la tarea que abre el enlace.
 function avisoTarea(texto, id) {
   estado(texto);
+  avisoDeshace = null;
   const a = $("aviso-deshacer");
   a.replaceChildren(el("span", { text: texto }),
     el("button", { class: "enlace", text: "Abrir en ProyectosTIC",
@@ -342,9 +369,12 @@ function mostrarMenu(x, y, items) {
     }));
   }
   m.hidden = false;
+  // x, y y el rect van en px de la ventana; con zoom en <html>, left/top se
+  // volverian a ampliar: se recorta en px de la ventana y se divide por el zoom
+  const z = parseFloat(document.documentElement.style.zoom) || 1;
   const r = m.getBoundingClientRect();
-  m.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 8))}px`;
-  m.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 8))}px`;
+  m.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 8)) / z}px`;
+  m.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 8)) / z}px`;
   m.querySelector("button:not([disabled])")?.focus();
 }
 
@@ -622,41 +652,90 @@ function lunesReferencia() {
 // al cargar) y se vuelven a pedir los avisos y el numero de «Por completar».
 function cambioDeDia({ recargar = true } = {}) {
   const hoy = hoyIso();
-  if (!st.ini || !st.hoyDia || hoy === st.hoyDia) return false;
+  if (!st.ini || !st.hoyDia) return false;
   // con el PIN pedido el motor no da nada: se mira al desbloquear
   if (document.querySelector(".bloqueo")) return false;
+  // con un dialogo abierto o algo a medias no se repinta por debajo: queda
+  // pendiente para cuando se cierre el ultimo dialogo o se vuelva a la ventana
+  const libre = !st.ocupado && !(typeof pila !== "undefined" && pila.length) && $("modal").hidden;
+  const recargarVista = () => {
+    st.recargaPendiente = false;
+    Promise.resolve(st.estad ? st.estad.cargar() : cargarSemana()).catch(() => {});
+  };
+  if (hoy === st.hoyDia) {
+    if (recargar && libre && st.recargaPendiente) recargarVista();
+    return false;
+  }
   st.hoyDia = hoy;
   st.hoyLunes = lunesDe(hoy);
-  // con un dialogo abierto o algo a medias no se repinta por debajo
-  const libre = !st.ocupado && !(typeof pila !== "undefined" && pila.length) && $("modal").hidden;
-  if (recargar && libre) Promise.resolve(st.estad ? st.estad.cargar() : cargarSemana()).catch(() => {});
+  if (recargar && libre) recargarVista();
+  else if (recargar) st.recargaPendiente = true;
   avisarSemanaAnterior();
   avisarCierreMes();
   refrescarPendientes(0);
   return true;
 }
+// Lo llama dialogos.js al cerrarse el ultimo dialogo: la recarga del cambio
+// de dia que quedo pendiente por tenerlo abierto.
+function trasCerrarDialogos() {
+  if (st.recargaPendiente) setTimeout(() => cambioDeDia(), 0);
+}
 
 // Recarga la vista actual (semana o mes) desde ProyectosTic.
 let cargaSeq = 0;
+let cargaEnCurso = false;      // la ultima carga pedida aun no ha llegado
+let cargasHechas = 0;          // sube al llegar una carga: un repintado pedido antes ya no vale
+let repintarTrasCarga = false; // una marca local mientras llegaba la carga: se repinta al llegar
 async function cargarSemana({ marcarHoy = false, marcar = null } = {}) {
   estado(st.vista === "mes" ? "Cargando mes…" : "Cargando semana…");
   $("conn").className = "conn";
   const mia = ++cargaSeq;
-  const datos = st.vista === "mes" ? await llamar("mes", st.mesSel.anio, st.mesSel.mes)
-                                   : await llamar("semana", st.lunes);
+  cargaEnCurso = true;
+  let datos;
+  try {
+    datos = st.vista === "mes" ? await llamar("mes", st.mesSel.anio, st.mesSel.mes)
+                               : await llamar("semana", st.lunes);
+  } finally {
+    if (mia === cargaSeq) {
+      cargaEnCurso = false;
+      cargasHechas++;
+      // la marca se pinto con la cache de antes: ahora, con la buena
+      if (repintarTrasCarga) { repintarTrasCarga = false; setTimeout(() => repintarLocal(), 0); }
+    }
+  }
   // se ha pedido otra despues (dos flechas seguidas, «Hoy» tras cambiar de dia):
   // esta ya no es la que se quiere ver
   if (mia !== cargaSeq) return;
+  st.recargaPendiente = false;             // la del cambio de dia, si quedaba, ya esta hecha
   pintarVista(datos, marcarHoy, marcar);
   // Navegar (marcarHoy/marcar) no cambia los datos; recargar tras añadir,
   // borrar, editar, copiar o F5 si: entonces se rehace la franja.
-  if (!marcarHoy && !marcar) { refrescarFranja(); refrescarPendientes(); }
+  if (!marcarHoy && !marcar) { refrescarFranja(); refrescarPendientes(); refrescarAvisos(); }
+}
+
+// Tras fichar, borrar o deshacer, los avisos de semana pasada y de cierre de
+// mes que esten a la vista se ponen al dia (un dia completado sale de ellos).
+// Solo los que se ven: uno que se ha quitado no vuelve. Con su respiro.
+let avisosT = null;
+function refrescarAvisos(retraso = 1500) {
+  clearTimeout(avisosT);
+  avisosT = setTimeout(() => {
+    if (!$("aviso-semana").hidden) avisarSemanaAnterior({ soloSiVisible: true });
+    if (!$("aviso-mes").hidden) avisarCierreMes({ soloSiVisible: true });
+  }, retraso);
 }
 
 // Repinta sin red tras una marca local (festivo, guardia, permiso...).
+// Si entretanto se ha pedido otra vista (Semana -> Mes) o ha llegado una
+// carga, esta respuesta (de la cache de antes) ya no vale. Pero no anula una
+// carga de red en camino: si la hay, se repinta otra vez cuando llegue.
+let repintarSeq = 0;
 async function repintarLocal() {
+  const mia = ++repintarSeq, carga = cargaSeq, hechas = cargasHechas;
+  if (cargaEnCurso) repintarTrasCarga = true;
   const datos = st.vista === "mes" ? await llamar("repintar_mes", st.mesSel.anio, st.mesSel.mes)
                                    : await llamar("repintar", st.lunes);
+  if (mia !== repintarSeq || carga !== cargaSeq || hechas !== cargasHechas) return;
   pintarVista(datos, false);
   refrescarFranja();
   // un festivo, unas vacaciones o un permiso cambian lo que queda por completar
@@ -825,7 +904,13 @@ async function anadirFavorita(t) {
   const marcados = diasMarcados();
   if (!marcados.length) { await avisar("Marca un día", "Marca primero el día (o los días) al que quieres añadirla."); return; }
   const hab = habitualDe(t.id);
-  const f = { wp_id: t.id, tarea: t.nombre, actividad: hab?.actividad || "" };
+  // la actividad: la de la habitual o, si no lo es, la que el formulario le
+  // pondria (la recordada para la tarea, o la ultima usada); sin ninguna,
+  // ProyectosTIC le pondria la suya por defecto sin decir nada
+  const info = await llamar("actividades", t.id).catch(() => ({}));
+  const f = { wp_id: t.id, tarea: t.nombre, actividad: hab?.actividad || actividadPreferida(info) };
+  // el de guardia si el unico dia marcado la tiene (como el «+» de una habitual)
+  const comentario = comentarioSugerido(info.comentario || "");
   // lo que le falta al dia, sin pasar de lo habitual; a un dia completo, nada
   // (horasPropuestas le pondria lo tipico: eso es para el «+» del dia, que se elige a proposito)
   const horasDe = (d) => { const falta = Math.max(0, d.falta || 0); return hab ? Math.min(hab.tipico, falta) : falta; };
@@ -835,7 +920,7 @@ async function anadirFavorita(t) {
                                                            : "A los días marcados no les faltan horas.");
     return;
   }
-  if (dias.length === 1) { await anadirRapido(dias[0], f, horasDe(dias[0])); return; }
+  if (dias.length === 1) { await anadirRapido(dias[0], f, horasDe(dias[0]), comentario); return; }
   if (!(await preguntar("Confirmar", `¿Añadir «${t.nombre}» a ${dias.length} días?\n\n`
       + dias.map((d) => `${d.nombre} ${d.fecha}: ${fmtHoras(horasDe(d))}h`).join("\n")))) return;
   // los dias con las mismas horas van juntos: una llamada por cantidad
@@ -859,7 +944,6 @@ async function anadirFavorita(t) {
   st.ocupado = true;
   estado("Registrando…");
   try {
-    const comentario = (await llamar("actividades", f.wp_id).catch(() => ({}))).comentario || "";
     const total = { creados: 0, saltados: 0, errores: 0, ultimo: "" };
     let r = {};
     for (const [h, isos, repetir] of planes) {
@@ -890,12 +974,14 @@ async function quitarFavorita(t, { aviso = true } = {}) {
   estado(texto);
   if (aviso) {
     const a = $("aviso-deshacer");
+    const reponer = () => { ocultarAviso(); return reponerFavorita(t, orden); };
     a.replaceChildren(el("span", { text: texto }),
-      el("button", { class: "enlace", text: "Deshacer", onclick: () => { ocultarAviso(); reponerFavorita(t, orden); } }),
+      el("button", { class: "enlace", text: "Deshacer", onclick: reponer }),
       el("button", { class: "cerrar-aviso", text: "×", title: "Cerrar", "aria-label": "Cerrar", onclick: ocultarAviso }));
     a.hidden = false;
     clearTimeout(avisoT);
     avisoT = setTimeout(ocultarAviso, 10000);
+    avisoDeshace = reponer;              // Ctrl+Z, mientras se vea: esto, no los apuntes
   }
   return orden;
 }
@@ -930,16 +1016,19 @@ async function guardarOrdenFavoritas() {
 }
 
 // Rellena el formulario con la tarea, su actividad y sus horas habituales; con
-// anadirYa, ademas la anade (pasando por los avisos de siempre).
+// anadirYa (su «+»), la anade sin pasar por el formulario (pasando por los
+// avisos de siempre): los datos no viajan por los campos, que otro clic puede
+// cambiar mientras se espera a ProyectosTIC.
 async function usarHabitual(f, anadirYa = false) {
-  if (!anadirYa && st.paneles.form !== "abierto") ponerPanel("form", "abierto");
+  if (anadirYa) { await anadirHabitual(f); return; }
+  if (st.paneles.form !== "abierto") ponerPanel("form", "abierto");
   let texto = textoDeTarea(f.wp_id);
   if (!texto) {                         // no esta en favoritas: a la lista de la sesion
     ponerTareas(await llamar("elegir_tareas", [{ id: f.wp_id, nombre: f.tarea }], false));
-    texto = textoDeTarea(f.wp_id);
+    texto = textoDeTarea(f.wp_id) || `${f.wp_id} - ${f.tarea}`;
   }
   $("tarea").value = texto;
-  await elegirTarea();                  // carga SUS actividades
+  if ((await elegirTarea()) === false) return;    // carga SUS actividades (si no se ha elegido otra)
   if (f.actividad) {
     const sel = $("actividad");
     if (![...sel.options].some((o) => o.value === f.actividad)) {
@@ -948,8 +1037,33 @@ async function usarHabitual(f, anadirYa = false) {
     sel.value = f.actividad;
   }
   $("horas").value = st.horasAuto = fmtHoras(f.tipico);
-  if (anadirYa) await anadir();
-  else { $("horas").focus(); estado(`Formulario rellenado con «${f.tarea}».`); }
+  $("horas").focus();
+  estado(`Formulario rellenado con «${f.tarea}».`);
+}
+let habitualEnCurso = null;      // el «+» de habitual que se esta añadiendo
+async function anadirHabitual(f) {
+  if (st.ocupado) return;
+  let texto = textoDeTarea(f.wp_id);
+  if (!texto) {                         // no esta en favoritas: a la lista de la sesion
+    ponerTareas(await llamar("elegir_tareas", [{ id: f.wp_id, nombre: f.tarea }], false));
+    texto = textoDeTarea(f.wp_id) || `${f.wp_id} - ${f.tarea}`;
+  }
+  const info = await llamar("actividades", f.wp_id).catch(() => ({}));
+  // mientras llegaba, se ha puesto en marcha otro apunte: anadir() no haria
+  // nada, y no debe ser sin decirlo (salvo un doble clic en este mismo «+»)
+  if (st.ocupado) {
+    if (habitualEnCurso !== Number(f.wp_id)) {
+      await avisar("No se añadió", `«${f.tarea}» no se ha añadido: había otro apunte en marcha. `
+                   + "Cuando acabe, vuelve a pulsar su «+».");
+    }
+    return;
+  }
+  habitualEnCurso = Number(f.wp_id);
+  try {
+    await anadir(null, { wp: Number(f.wp_id), texto, horas: fmtHoras(f.tipico),
+                         actividad: f.actividad || actividadPreferida(info),
+                         comentario: comentarioSugerido(info.comentario || "") });
+  } finally { habitualEnCurso = null; }
 }
 
 function irAMes(anio, mes) {
@@ -963,7 +1077,8 @@ function irAMes(anio, mes) {
 function pintarVista(datos, marcarHoy, marcar = null) {
   st.semana = datos;
   st.dias = st.vista === "mes" ? datos.semanas.flat() : datos.dias;
-  $("titulo-semana").textContent = datos.titulo;
+  // en Estadisticas / Por completar el titulo es el de su periodo (lo pone el panel)
+  if (!st.estad) $("titulo-semana").textContent = datos.titulo;
   $("total-semana").textContent = datos.total;
   $("tt-semana").hidden = st.vista === "mes" || !datos.teletrabajo;
   $("tt-semana").textContent = `⌂ ${datos.teletrabajo || ""}`;
@@ -1010,6 +1125,8 @@ function eventosDia(nodo, d) {
     if (a) soltarEnDia(d, a, e.shiftKey);
   });
   nodo.addEventListener("keydown", (e) => {
+    // con Ctrl / Alt es otro atajo (Ctrl + «+» amplia el texto): aqui nada
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "+") { e.preventDefault(); const r = nodo.getBoundingClientRect(); menuAnadirRapido(d, r.left + 20, r.top + 30); }
     if (e.key === " " || e.key === "Enter") { e.preventDefault(); alternarDia(d.iso, e); }
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
@@ -1194,15 +1311,15 @@ async function aplicarPlantillaDia(p, d) {
 // (tarea repetida ese dia, pasarse de la jornada). f: {wp_id, tarea, actividad}.
 async function anadirRapido(d, f, horas, comentario = null) {
   if (st.ocupado) return;
-  const h = fmtHoras(horas);
-  const chk = await llamar("comprobar", [d.iso], f.wp_id, h);
-  if (chk.error) { await avisar("No se puede añadir", chk.error); return; }
-  for (const a of chk.avisos) {
-    if (!(await preguntar(a.titulo, a.texto))) return;
-  }
-  st.ocupado = true;
-  estado("Registrando…");
+  st.ocupado = true;                    // ya: dos clics seguidos no pasan los dos la comprobacion
   try {
+    const h = fmtHoras(horas);
+    const chk = await llamar("comprobar", [d.iso], f.wp_id, h);
+    if (chk.error) { await avisar("No se puede añadir", chk.error); return; }
+    for (const a of chk.avisos) {
+      if (!(await preguntar(a.titulo, a.texto))) return;
+    }
+    estado("Registrando…");
     if (comentario === null) {
       comentario = (await llamar("actividades", f.wp_id).catch(() => ({}))).comentario || "";
     }
@@ -1856,6 +1973,12 @@ function ponerActividades(nombres, preferida) {
   const i = nombres.findIndex((n) => preferida && n.toLowerCase() === preferida.toLowerCase());
   sel.selectedIndex = i >= 0 ? i : 0;
 }
+// La actividad que ponerActividades dejaria elegida con esa respuesta de
+// «actividades» (para añadir sin pasar por el formulario).
+function actividadPreferida(r) {
+  const nombres = r?.nombres || [], pref = String(r?.preferida || "").toLowerCase();
+  return nombres.find((n) => pref && n.toLowerCase() === pref) || nombres[0] || r?.preferida || "";
+}
 
 function resolverTarea() {
   const txt = $("tarea").value.trim();
@@ -1871,14 +1994,20 @@ function textoDeTarea(id) {
   return null;
 }
 
+// Si se elige otra tarea antes de que conteste (va a ProyectosTIC), la
+// respuesta vieja no pisa las actividades de la nueva.
+let elegirSeq = 0;
 async function elegirTarea() {
   if (!$("tarea").value && st.tareas.size) $("tarea").value = st.tareas.keys().next().value;
   const id = resolverTarea();
   if (id == null) return;
+  const mia = ++elegirSeq;
   const r = await llamar("actividades", id);
+  if (mia !== elegirSeq) return false;     // false: se ha elegido otra entretanto
   ponerActividades(r.nombres, r.preferida);
   st.comHabitual = r.comentario || "";
   sugerirComentario();
+  return true;
 }
 
 // Al elegir una actividad asociada a mano, la tarea salta sola a la suya (el
@@ -2006,6 +2135,7 @@ function sugerenciasComentario(input) {
   }
 
   input.addEventListener("focus", async () => {
+    if (focoDevuelto === input) return;       // vuelve de una pregunta: sin abrir la lista
     activo = -1;
     pintar();
     await cargarComentariosTareas();
@@ -2043,54 +2173,63 @@ function sugerirHoras(falta) {
   campo.value = st.horasAuto;
 }
 
+// El comentario que se propone: el de guardia si el unico dia marcado la
+// tiene; si no, el habitual de la tarea.
+function comentarioSugerido(habitual) {
+  const marcados = diasMarcados();
+  return (marcados.length === 1 && marcados[0].guardia) ? st.ini.comentario_guardia : (habitual || "");
+}
 function sugerirComentario() {
   const campo = $("comentario");
   if (campo.value.trim() && campo.value.trim() !== st.comAuto) return;
-  const marcados = diasMarcados();
-  const sugerido = (marcados.length === 1 && marcados[0].guardia)
-    ? st.ini.comentario_guardia : (st.comHabitual || "");
+  const sugerido = comentarioSugerido(st.comHabitual);
   st.comAuto = sugerido;
   campo.value = sugerido;
 }
 
-async function anadir(e) {
-  e?.preventDefault();
+// Añade lo del formulario a los dias marcados. Con datos ({wp, texto, horas,
+// actividad, comentario}: el «+» de una habitual), eso, sin leer ni tocar los
+// campos. st.ocupado se pone ya, antes de comprobar y de las preguntas: dos
+// envios seguidos no pasan los dos (y duplicarian el apunte).
+async function anadir(e, datos = null) {
+  e?.preventDefault?.();
   if (st.ocupado) return;
-  listaCom?.cerrar();
-  const dias = [...st.marcados].sort();
-  const wp = resolverTarea();
-  if (wp == null) {
-    await avisar("Falta tarea", "Elige la tarea en la lista del campo Tarea: escribe parte del nombre "
-                 + "o su número y pulsa sobre ella (o flechas e Intro). También con «Buscar tarea…».");
-    $("tarea").focus();                  // con su lista abierta, para elegirla
-    return;
-  }
-  const horas = $("horas").value.trim();
-  const actividad = $("actividad").value;
-  const comentario = $("comentario").value.trim();
-  const chk = await llamar("comprobar", dias, wp, horas);
-  if (chk.error) { await avisar("No se puede añadir", chk.error); return; }
-  if (dias.length > 1 && !(await preguntar("Confirmar",
-      `¿Añadir ${horas}h de «${$("tarea").value}» [${actividad}] a ${dias.length} días?`))) return;
-  let permitirRepetir = true;
-  for (const a of chk.avisos) {
-    const si = await preguntar(a.titulo, a.texto);
-    if (a.clave === "repetir") permitirRepetir = si;   // "No" = saltar esos dias
-    else if (!si) return;
-  }
   st.ocupado = true;
   $("b-anadir").disabled = true;
-  estado("Registrando…");
   try {
+    listaCom?.cerrar();
+    const dias = [...st.marcados].sort();
+    const wp = datos ? datos.wp : resolverTarea();
+    if (wp == null) {
+      await avisar("Falta tarea", "Elige la tarea en la lista del campo Tarea: escribe parte del nombre "
+                   + "o su número y pulsa sobre ella (o flechas e Intro). También con «Buscar tarea…».");
+      $("tarea").focus();                  // con su lista abierta, para elegirla
+      return;
+    }
+    const horas = datos ? datos.horas : $("horas").value.trim();
+    const actividad = datos ? datos.actividad : $("actividad").value;
+    const comentario = datos ? datos.comentario : $("comentario").value.trim();
+    const nombre = datos ? datos.texto : $("tarea").value;
+    const chk = await llamar("comprobar", dias, wp, horas);
+    if (chk.error) { await avisar("No se puede añadir", chk.error); return; }
+    if (dias.length > 1 && !(await preguntar("Confirmar",
+        `¿Añadir ${horas}h de «${nombre}» [${actividad}] a ${dias.length} días?`))) return;
+    let permitirRepetir = true;
+    for (const a of chk.avisos) {
+      const si = await preguntar(a.titulo, a.texto);
+      if (a.clave === "repetir") permitirRepetir = si;   // "No" = saltar esos dias
+      else if (!si) return;
+    }
+    estado("Registrando…");
     const r = await llamar("anadir", dias, wp, horas, comentario, actividad, permitirRepetir);
     // solo si se creo algo: si ProyectosTIC lo rechaza, se cae la conexion o
     // se contesta «No» a repetir, lo escrito se queda para reintentar
-    if (r.creados > 0) {
+    if (r.creados > 0 && !datos) {
       $("horas").value = st.horasAuto = "";
       $("comentario").value = st.comAuto = "";
     }
     if (r.creados && comentario && comentario !== st.ini.comentario_guardia) {
-      st.comHabitual = comentario;
+      if (!datos) st.comHabitual = comentario;
       recordarComentario(wp, comentario);
     }
     await informarLote(r, { hecho: (n) => `Apunte añadido (${n}).`,
@@ -2136,8 +2275,6 @@ function eliminarSeleccion() {
   }));
 }
 
-// Ctrl+Z repetido va hacia atras (hasta 20 acciones). Si algo no se pudo
-// deshacer (sin red...), se queda pendiente y el siguiente Ctrl+Z lo reintenta.
 // El acceso "FichaCSIRC - Configurar" pulsado con esta ya abierta (lo llama la
 // 3.x desde Python). Antes se iba al asistente a ciegas y se perdia sin aviso
 // un dialogo a medias o un Completar en curso: ahora se pregunta antes.
@@ -2158,7 +2295,12 @@ async function abrirConfigurarDesdeFuera() {
   return true;
 }
 
-async function deshacer() {
+// Ctrl+Z repetido va hacia atras (hasta 20 acciones). Si algo no se pudo
+// deshacer (sin red...), se queda pendiente y el siguiente Ctrl+Z lo reintenta.
+// Con aviso (Ctrl+Z): si el aviso de abajo deshace otra cosa (quitar una
+// favorita) y se ve, eso; los botones de Deshacer de los apuntes, siempre apuntes.
+async function deshacer({ aviso = false } = {}) {
+  if (aviso && avisoDeshace && !$("aviso-deshacer").hidden) { await avisoDeshace(); return; }
   if ($("b-deshacer").hidden || st.ocupado) return;
   ocultarAviso();
   st.ocupado = true;
@@ -2167,13 +2309,13 @@ async function deshacer() {
     const r = await llamar("deshacer");
     ponerDeshacer(r.quedan, r.siguiente);
     await cargarSemana();
-    if (st.estad?.tipo === "pend") st.estad.cargar();
+    if (st.estad) st.estad.cargar();       // lo deshecho cambia tambien lo que dice el panel
     // aviso: algo se deshizo, pero con otra actividad (la vieja ya no existe)
-    const aviso = r.aviso ? ` ${r.aviso}` : "";
+    const extra = r.aviso ? ` ${r.aviso}` : "";
     if (r.pendiente) {
-      estado(`No se pudo deshacer todo «${r.texto}» (${r.ultimo || "sin conexión"}). Pulsa Ctrl+Z para reintentarlo.` + aviso);
+      estado(`No se pudo deshacer todo «${r.texto}» (${r.ultimo || "sin conexión"}). Pulsa Ctrl+Z para reintentarlo.` + extra);
     } else if (r.texto) {
-      estado(`Deshecho: ${r.texto}.` + (r.quedan ? ` Ctrl+Z otra vez: ${r.siguiente} (quedan ${r.quedan}).` : "") + aviso);
+      estado(`Deshecho: ${r.texto}.` + (r.quedan ? ` Ctrl+Z otra vez: ${r.siguiente} (quedan ${r.quedan}).` : "") + extra);
     }
   } finally {
     st.ocupado = false;
@@ -2268,7 +2410,7 @@ $("b-copiar").onclick = (e) => menuBajo(e.currentTarget, [
   { texto: "Plantillas…", accion: dlgPlantillas },
 ]);
 $("b-eliminar").onclick = eliminarSeleccion;
-$("b-deshacer").onclick = deshacer;
+$("b-deshacer").onclick = () => deshacer();
 $("form").addEventListener("submit", anadir);
 $("tarea").addEventListener("change", elegirTarea);
 $("actividad").addEventListener("change", tareaDeActividad);
@@ -2313,13 +2455,15 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "F5") { e.preventDefault(); pila[pila.length - 1].alF5?.(); }
     return;                                   // con un dialogo abierto, nada mas
   }
-  if (e.key === "F5") { e.preventDefault(); cargarSemana(); return; }
+  // F5, lo mismo que el boton ⟳: en Estadisticas / Por completar, su panel
+  if (e.key === "F5") { e.preventDefault(); $("b-recargar").onclick(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); dlgBuscarApuntes(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") { e.preventDefault(); dlgNuevaTarea(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q") { e.preventDefault(); salirDeLaApp(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault(); bloquearOActivar(); return; }
   if (e.altKey && /^[1-5]$/.test(e.key) && st.vista === "semana") {
     e.preventDefault();
+    if (st.estad) return;                       // las fichas no se ven: no se marcan a ciegas
     const d = st.dias[Number(e.key) - 1];
     if (d) alternarDia(d.iso);
     return;
@@ -2327,7 +2471,7 @@ document.addEventListener("keydown", (e) => {
   if (enCampo(e)) return;
   if (e.ctrlKey && e.key === "ArrowLeft") { e.preventDefault(); navegar(-1); }
   else if (e.ctrlKey && e.key === "ArrowRight") { e.preventDefault(); navegar(1); }
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); deshacer(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); deshacer({ aviso: true }); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
     // con texto seleccionado manda la copia de siempre; y en Estadisticas o Por
     // completar no se copian dias que no se ven
@@ -2337,10 +2481,13 @@ document.addEventListener("keydown", (e) => {
     const d = diaConFoco() || (st.marcados.size === 1 ? marcados[0] : null);
     if (d) { e.preventDefault(); copiarDia(d); }
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && st.portapapeles) {
+    // como Ctrl+C: en Estadisticas o Por completar no se pega en dias que no se ven
+    if (st.estad) return;
     e.preventDefault();
     pegarDia(st.marcados.size ? null : diaConFoco()?.iso);
   }
-  else if (e.key === "Delete") { e.preventDefault(); eliminarSeleccion(); }
+  // ni se borran apuntes que no se ven
+  else if (e.key === "Delete") { if (st.estad) return; e.preventDefault(); eliminarSeleccion(); }
 });
 
 cuandoListo(arrancar);
