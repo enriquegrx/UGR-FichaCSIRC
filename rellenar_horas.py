@@ -535,8 +535,23 @@ def _actividades_disponibles(wp_id):
     if key in _ACT_CACHE:
         return _ACT_CACHE[key]
     body = {"_links": {"workPackage": {"href": f"/api/v3/work_packages/{wp_id}"}}}
-    r = requests.post(f"{BASE_URL}/api/v3/time_entries/form",
-                      headers=_auth(), json=body, timeout=30)
+    # Va antes de crear o cambiar un apunte: un corte o un 401 aqui llegaban en
+    # crudo ("HTTPSConnectionPool ... Max retries exceeded"). Es solo una
+    # consulta: no se ha escrito nada todavia.
+    try:
+        r = requests.post(f"{BASE_URL}/api/v3/time_entries/form",
+                          headers=_auth(), json=body, timeout=30)
+    except requests.Timeout as e:
+        LOG.warning("Actividades de wp=%s: tiempo agotado: %s", wp_id, e)
+        raise RuntimeError("ProyectosTIC no ha contestado a tiempo al consultar las actividades "
+                           "de la tarea: no se ha cambiado nada. Vuelve a probar.") from e
+    except requests.ConnectionError as e:
+        LOG.warning("Actividades de wp=%s: sin conexion: %s", wp_id, e)
+        raise RuntimeError("Se ha perdido la conexión con ProyectosTIC (mira la red o la VPN): "
+                           "no se ha cambiado nada.") from e
+    if r.status_code == 401:
+        raise RuntimeError("Acceso denegado (401): la API key no es válida o ha caducado. "
+                           + _msg_configurar())
     r.raise_for_status()
     data = r.json()
     vals = (data.get("_embedded", {}).get("schema", {})
@@ -589,6 +604,12 @@ def _escribir(metodo, path, **kw):
     el cambio PUEDE haberse hecho: se dice, para no repetirlo a ciegas."""
     try:
         r = getattr(requests, metodo.lower())(f"{BASE_URL}{path}", headers=_auth(), timeout=30, **kw)
+    except requests.ConnectTimeout as e:
+        # hereda de Timeout y de ConnectionError: no llego a conectar, asi que
+        # la peticion no salio (no es el "no se sabe" de un ReadTimeout)
+        LOG.warning("%s %s: no se pudo conectar: %s", metodo, path, e)
+        raise RuntimeError("No se ha podido conectar con ProyectosTIC (mira la red o la VPN): "
+                           "no se ha cambiado nada.") from e
     except requests.Timeout as e:
         LOG.warning("%s %s: tiempo agotado: %s", metodo, path, e)
         raise RuntimeError("ProyectosTIC no ha contestado a tiempo y no se sabe si el cambio "

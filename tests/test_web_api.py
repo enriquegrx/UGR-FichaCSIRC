@@ -377,6 +377,52 @@ class TestBorrarYMarcas(Base):
         self.assertEqual((r["restaurados"], r["pendiente"], r["quedan"]), (1, False, 0))
         m_cr.assert_called_once()
 
+    def test_deshacer_con_actividad_que_ya_no_existe_no_atasca_la_pila(self):
+        """Un apunte antiguo cuya actividad ya no esta en la tarea: al deshacer
+        su borrado, recrearlo con ella falla SIEMPRE. Antes ese paso volvia a la
+        pila y cada Ctrl+Z repetia el error sin llegar a lo anterior."""
+        self._dia_cargado()
+        llamadas = []
+
+        def crear(fecha, wp, horas, com, act):
+            if act == "soporte":
+                raise core.ActividadNoDisponible("«soporte» no está disponible")
+            llamadas.append(("crear", fecha, wp, horas, com, act))
+            return 600
+
+        with mock.patch.object(core, "actualizar_entrada",
+                               lambda *a: llamadas.append(("editar",) + a)), \
+             mock.patch.object(core, "eliminar_entrada"), \
+             mock.patch.object(core, "crear_entrada", side_effect=crear):
+            self.api.editar(L.isoformat(), "7", "4")          # accion anterior
+            self.api.eliminar([{"id": "7", "fecha": L.isoformat(), "destino": "op"}])
+            llamadas.clear()
+            r1 = self.api.deshacer()
+            self.assertEqual((r1["restaurados"], r1["errores"], r1["pendiente"], r1["quedan"]),
+                             (1, 0, False, 1))
+            self.assertIn("«soporte» ya no está disponible", r1["aviso"])
+            r2 = self.api.deshacer()                          # la anterior se deshace
+            self.assertEqual((r2["restaurados"], r2["quedan"], r2["aviso"]), (1, 0, ""))
+        self.assertEqual(llamadas, [("crear", L.isoformat(), "10", 2, "c", None),
+                                    ("editar", "600", 2, "c", None, "10")])
+
+    def test_deshacer_edicion_con_actividad_que_ya_no_existe(self):
+        self._dia_cargado()
+        self.api._apilar("cambiar 1 apunte", [{"tipo": "editar", "id": "7", "horas": 2,
+                                               "comentario": "c", "actividad": "vieja", "wp_id": "10"}])
+        llamadas = []
+
+        def actualizar(eid, horas, com, act=None, wp=None):
+            if act == "vieja":
+                raise core.ActividadNoDisponible("«vieja» no está disponible")
+            llamadas.append((eid, horas, com, act, wp))
+
+        with mock.patch.object(core, "actualizar_entrada", side_effect=actualizar):
+            r = self.api.deshacer()
+        self.assertEqual((r["restaurados"], r["pendiente"], r["quedan"]), (1, False, 0))
+        self.assertIn("«vieja»", r["aviso"])
+        self.assertEqual(llamadas, [("7", 2, "c", None, "10")])
+
     def test_guardar_dia_valida_antes_de_tocar_nada(self):
         self._dia_cargado()
         with mock.patch.object(core, "actualizar_entrada") as m_ed, \
@@ -694,6 +740,21 @@ class TestDialogos(Base):
         self.assertEqual((r["saltados"], r["errores"]), (1, 2))
         self.assertIn("error", self.api.ejecutar_copia())   # solo una vez
 
+    def test_copia_de_dia_no_ofrece_los_de_teletrabajo_con_inari(self):
+        """Antes se preguntaba «¿Pegar en N días?» contando los de teletrabajo con
+        INARI y luego se saltaban diciendo que «ya existían»."""
+        self._semana({})
+        origen = [apunte(5, 2, wp="10")]
+        anterior = (L - dt.timedelta(days=3)).isoformat()
+        with mock.patch.object(core, "entradas_dia", lambda iso: origen if iso == anterior else []), \
+             mock.patch.object(web.destinos, "configurado", return_value=True), \
+             mock.patch.object(core, "es_teletrabajo", lambda iso: iso == M.isoformat()):
+            prev = self.api.preparar_copia_dia([L.isoformat(), M.isoformat()])
+            self.assertEqual(prev["dias"], 1)
+            self.assertIn("INARI", self.api.preparar_copia_dia([M.isoformat()])["error"])
+            prev = self.api.preparar_copia_dia([L.isoformat(), M.isoformat()], origen=anterior)
+            self.assertEqual(prev["dias"], 1)
+
     def test_emparejar_copia(self):
         """Los mismos casos que emparejar_copia_de_varios_dias (Rust)."""
         # noviembre de 2026: el 2 es lunes; el 13 (viernes) es festivo
@@ -809,7 +870,9 @@ class TestDialogos(Base):
                  mock.patch.object(web.destinos, "configurado", return_value=True), \
                  mock.patch.object(core, "es_teletrabajo", lambda iso: iso == X.isoformat()):
                 r = self.api.aplicar_plantilla("Tipo", [M.isoformat(), X.isoformat()])
-            self.assertEqual((r["creados"], r["saltados"], creados), (2, 2, [M.isoformat()] * 2))
+            # y se cuenta aparte: no es que «ya existieran»
+            self.assertEqual((r["creados"], r["saltados"], r["dias_inari"], creados),
+                             (2, 0, 1, [M.isoformat()] * 2))
             self.assertEqual(self.api.eliminar_plantilla("Tipo"), [])
 
     def test_mes_lo_de_dias_futuros_no_deja_al_dia(self):
@@ -1594,6 +1657,22 @@ class TestPin(unittest.TestCase):
         with mock.patch.object(web.ccore.time, "sleep"):
             self.assertIsNone(web._pin_guardado())
 
+    def test_config_bloqueada_un_instante_no_dice_pin_incorrecto(self):
+        """Con config.json ocupado justo al leerlo: cambiar o quitar el PIN no
+        responde "PIN incorrecto" (era el bueno) y el asistente no descarta en
+        silencio el PIN que se le pide."""
+        self.api.pin_fijar("1234", "1234")
+        self.api._desbloqueada = True
+        d = {"url": "https://op.test", "key": "", "jornada": "7", "desayuno_si": False,
+             "verano_si": False, "actividad": "soporte", "favoritos": [],
+             "pin_si": True, "pin": "2468", "pin2": "2468"}
+        with mock.patch.object(web, "_pin_guardado", return_value=web.PIN_ILEGIBLE):
+            for r in (self.api.pin_fijar("5678", "5678", "1234"), self.api.pin_quitar("1234"),
+                      self.api.cfg_guardar(d)):
+                self.assertIn("No se pudo leer la configuración", r["error"])
+                self.assertNotIn("incorrecto", r["error"])
+        self.assertEqual(web.Api().pin_comprobar("1234"), {"ok": True})   # sin tocar
+
     def test_cambiar_y_quitar_piden_el_actual(self):
         self.api.pin_fijar("1234", "1234")
         self.assertIn("error", self.api.pin_fijar("5678", "5678", "0000"))
@@ -1688,13 +1767,34 @@ class TestArranque(unittest.TestCase):
         avisar.assert_called_once()
         webview.create_window.assert_not_called()
 
+    def test_sin_motor_tambien_avisa_a_la_abierta(self):
+        """Si el motor no carga (config.json ocupado un instante...), con otra
+        abierta no se arranca un asistente que escuche y pise instancia.json."""
+        webview = mock.MagicMock()
+        argv_antes = sys.argv
+        sys.argv = ["FichaCSIRC.exe"]
+        try:
+            with mock.patch.dict(sys.modules, {"webview": webview}), \
+                 mock.patch.object(web, "core", None), \
+                 mock.patch.object(web, "EXPERIMENTO", False), \
+                 mock.patch("instancia.avisar_a_la_abierta", return_value=True) as avisar, \
+                 mock.patch("instancia.escuchar") as escuchar:
+                web.main()
+        finally:
+            sys.argv = argv_antes
+        avisar.assert_called_once()
+        webview.create_window.assert_not_called()
+        escuchar.assert_not_called()
+
     def test_la_abierta_se_muestra(self):
         api = web.Api()
         api._ventana = mock.MagicMock()
         api._bandeja = mock.MagicMock()
         api._otra_copia(["--por-completar"])
         api._bandeja.mostrar.assert_called_once()
-        api._ventana.evaluate_js.assert_called_once_with("entrarPendientes()")
+        # solo si la pagina es la app (en el asistente no existe: ReferenceError)
+        api._ventana.evaluate_js.assert_called_once_with(web.JS_POR_COMPLETAR)
+        self.assertIn('typeof entrarPendientes === "function"', web.JS_POR_COMPLETAR)
 
     def test_configurar_con_una_abierta_lo_abre_en_ella(self):
         """El acceso "FichaCSIRC - Configurar" con la app ya abierta: no arranca
@@ -1718,7 +1818,16 @@ class TestArranque(unittest.TestCase):
         api._ventana = mock.MagicMock()
         api._otra_copia(["--configurar"])
         api._ventana.show.assert_called_once()
-        api._ventana.evaluate_js.assert_called_once_with('location.href = "configurar.html"')
+        # no navega a ciegas: la app pregunta si hay algo a medias, y en el
+        # asistente (sin esa funcion) no se recarga lo ya escrito
+        api._ventana.evaluate_js.assert_called_once_with(web.JS_ABRIR_CONFIGURAR)
+        self.assertNotIn("location.href", web.JS_ABRIR_CONFIGURAR)
+        self.assertIn('typeof abrirConfigurarDesdeFuera === "function"', web.JS_ABRIR_CONFIGURAR)
+        raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(raiz, "web", "app.js"), encoding="utf-8") as f:
+            self.assertIn("async function abrirConfigurarDesdeFuera(", f.read())
+        with open(os.path.join(raiz, "web", "configurar.js"), encoding="utf-8") as f:
+            self.assertNotIn("function abrirConfigurarDesdeFuera(", f.read())
 
     def test_configurar_sin_otra_abierta_escucha(self):
         # la del asistente pasa a ser la app al guardar: tambien escucha

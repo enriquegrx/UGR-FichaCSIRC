@@ -278,6 +278,38 @@ class TestApi(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 core.actualizar_entrada(9, 1, "")
         self.assertIn("API key no es válida", str(ctx.exception))
+        # ConnectTimeout: la peticion no llego a salir, no es "no se sabe"
+        with mock.patch.object(core.requests, "delete",
+                               side_effect=core.requests.ConnectTimeout("HTTPSConnectionPool: connect timeout")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.eliminar_entrada(9)
+        self.assertIn("no se ha cambiado nada", str(ctx.exception))
+        self.assertNotIn("no se sabe", str(ctx.exception))
+
+    def test_errores_de_red_al_consultar_actividades_con_texto_claro(self):
+        """Con actividad y la cache vacia, la consulta de actividades va antes
+        del POST/PATCH: un corte o un 401 ahi tambien llegaban en crudo."""
+        core._ACT_CACHE = {}
+        with mock.patch.object(core.requests, "post",
+                               side_effect=core.requests.ConnectionError("HTTPSConnectionPool: Max retries exceeded")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.crear_entrada("2026-07-01", 123, 1, "", "soporte")
+        self.assertIn("conexión con ProyectosTIC", str(ctx.exception))
+        self.assertNotIn("HTTPSConnectionPool", str(ctx.exception))
+        with mock.patch.object(core.requests, "post",
+                               side_effect=core.requests.ReadTimeout("HTTPSConnectionPool: Read timed out")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.crear_entrada("2026-07-01", 123, 1, "", "soporte")
+        self.assertIn("no se ha cambiado nada", str(ctx.exception))
+        self.assertNotIn("HTTPSConnectionPool", str(ctx.exception))
+        with mock.patch.object(core.requests, "post",
+                               return_value=mock.Mock(status_code=401)), \
+             mock.patch.object(core.requests, "patch") as m_patch:
+            with self.assertRaises(RuntimeError) as ctx:
+                core.actualizar_entrada(9, 1, "", "soporte", 123)
+        self.assertIn("API key no es válida", str(ctx.exception))
+        m_patch.assert_not_called()
+        self.assertEqual(core._ACT_CACHE, {})
 
     def test_eliminar_entrada(self):
         with mock.patch.object(core.requests, "delete",
