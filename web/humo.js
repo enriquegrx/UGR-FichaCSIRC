@@ -712,6 +712,16 @@
       ok(await hasta(() => fila().querySelector("select").value === "ninguna"), "no guarda «Ninguna»");
       cerrarTodo();
     });
+    await prueba("Configurar desde otro acceso: con un diálogo a medias, pregunta", async () => {
+      dlgPermisos();
+      ok(await hasta(() => dlg()), "no se abre el diálogo");
+      const va = abrirConfigurarDesdeFuera();
+      ok(await hasta(() => !document.getElementById("modal").hidden), "se va al asistente sin preguntar");
+      document.getElementById("modal-no").click();
+      ok((await va) === false, "con «Seguir aquí» se va igualmente");
+      ok(dlg() && !location.pathname.endsWith("configurar.html"), "se pierde el diálogo");
+      cerrarTodo();
+    });
     await prueba("sin conexión: dice por qué y qué hacer", async () => {
       pintarAvisoConexion({ conexion: "error", conexion_detalle: { tipo: "clave", titulo: "ProyectosTIC no acepta tu API key", texto: "Ha caducado." } });
       const a = document.getElementById("aviso-conexion");

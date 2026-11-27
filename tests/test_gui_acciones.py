@@ -646,6 +646,23 @@ class TestAccionesDelDia(unittest.TestCase):
             [b for b in _botones(top) if "Eliminar" in b.cget("text")][0].invoke()
         self.assertEqual(sorted(borrados), ["1", "2"])
 
+    def test_editar_sin_cambiar_la_actividad_no_la_manda(self):
+        """Si no cambia, la actividad no se manda: la de un apunte antiguo
+        puede ya no existir en la tarea y el motor rechazaria todo el cambio,
+        asi que no se podrian corregir sus horas."""
+        self.app._cache_dia[self.lunes] = self.apuntes
+        item = self.app.tree.insert("", "end", values=("", "", "", "", ""),
+                                    tags=("1", self.lunes, "even", "op", ""))
+        self.app.tree.selection_set(item)
+        top = self.dialogos.abrir_editar(self.app)
+        top._horas.delete(0, "end")
+        top._horas.insert(0, "5")
+        llamadas = []
+        with mock.patch.object(core, "actualizar_entrada", lambda *a: llamadas.append(a)), \
+             mock.patch.object(self.app.__class__, "refrescar", lambda s: None):
+            [b for b in _botones(top) if b.cget("text") == "Guardar"][0].invoke()
+        self.assertEqual(llamadas, [("1", 5.0, "", None, 111)])
+
 
 def _mb():
     import registrar_gui

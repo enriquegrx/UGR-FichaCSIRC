@@ -270,6 +270,33 @@ class TestPorCompletar(unittest.TestCase):
         self.api._bandeja.mostrar.assert_called_once()
         self.assertEqual(len(self.creados), 1)
 
+    def test_dos_completar_a_la_vez_no_fichan_dos_veces(self):
+        """Segundo clic en "Completar hoy con..." mientras el primero espera a
+        ProyectosTIC: los dos leian la misma falta y se fichaba el doble."""
+        import threading
+        dentro, seguir = threading.Event(), threading.Event()
+        original = core.entradas_rango
+
+        def lento(*a):
+            dentro.set()
+            seguir.wait(5)
+            return original(*a)
+        res = {}
+        with mock.patch.object(core, "entradas_rango", side_effect=lento):
+            h = threading.Thread(target=lambda: res.update(
+                primero=self.api.completar_dias(["2026-11-04"], "20")))
+            h.start()
+            self.assertTrue(dentro.wait(5))
+            segundo = self.api.completar_dias(["2026-11-04"], "20")
+            seguir.set()
+            h.join(5)
+        self.assertIn("Ya se está completando", segundo["error"])
+        self.assertIn("No se pudo fichar", web.texto_fichar_hoy(segundo, "T"))
+        self.assertEqual(res["primero"]["creados"], 1)
+        self.assertEqual(len(self.creados), 1)
+        # y al acabar, se puede volver a completar
+        self.assertNotIn("error", self.api.completar_dias(["2026-11-04"], "20"))
+
     def test_textos_del_aviso(self):
         self.assertEqual(web.texto_fichar_hoy({"creados": 0, "saltados": 1}, "T"), "Hoy no falta nada por fichar.")
         self.assertIn("No se pudo", web.texto_fichar_hoy({"error": "sin conexión"}, "T"))

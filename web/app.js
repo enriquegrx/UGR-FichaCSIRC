@@ -215,10 +215,14 @@ async function informarLote(r, { hecho, nada, saltados = (n) => ` Saltados ${n} 
       `Creados: ${r.creados}. Con errores: ${r.errores}.\nÚltimo error: ${r.ultimo}`);
   }
   await cargarSemana();
+  // los dias de teletrabajo con INARI no se copian (se pintan con INARI): se
+  // dice aparte, no como «ya existían» (dias_inari solo llega de la 3.x)
+  const n = r.dias_inari || 0;
+  const inari = n ? ` No se copia a ${n === 1 ? "1 día" : `${n} días`} de teletrabajo con INARI.` : "";
   if (r.creados) {
-    trasCambio(r, `${hecho(r.creados)}${r.saltados ? saltados(r.saltados) : ""}`);
+    trasCambio(r, `${hecho(r.creados)}${r.saltados ? saltados(r.saltados) : ""}${inari}`);
   } else if (!r.errores) {
-    estado(nada);
+    estado(inari && !r.saltados ? `No se añadió nada:${inari}` : `${nada}${inari}`);
   }
 }
 
@@ -2134,6 +2138,26 @@ function eliminarSeleccion() {
 
 // Ctrl+Z repetido va hacia atras (hasta 20 acciones). Si algo no se pudo
 // deshacer (sin red...), se queda pendiente y el siguiente Ctrl+Z lo reintenta.
+// El acceso "FichaCSIRC - Configurar" pulsado con esta ya abierta (lo llama la
+// 3.x desde Python). Antes se iba al asistente a ciegas y se perdia sin aviso
+// un dialogo a medias o un Completar en curso: ahora se pregunta antes.
+async function abrirConfigurarDesdeFuera() {
+  if (!$("modal").hidden) {                 // ya hay una pregunta esperando: no se pisa
+    estado("Contesta la pregunta abierta y luego abre la configuración (Herramientas).");
+    return false;
+  }
+  const abiertos = typeof pila !== "undefined" ? pila.length : 0;
+  if (abiertos || st.ocupado) {
+    const si = await preguntar("Abrir la configuración",
+      "Tienes algo a medias en esta ventana (un diálogo abierto o una operación en curso). " +
+      "Si abres el asistente ahora, se perderá. ¿Abrirlo igualmente?",
+      { si: "Abrir el asistente", no: "Seguir aquí" });
+    if (!si) return false;
+  }
+  location.href = "configurar.html";
+  return true;
+}
+
 async function deshacer() {
   if ($("b-deshacer").hidden || st.ocupado) return;
   ocultarAviso();
@@ -2144,10 +2168,12 @@ async function deshacer() {
     ponerDeshacer(r.quedan, r.siguiente);
     await cargarSemana();
     if (st.estad?.tipo === "pend") st.estad.cargar();
+    // aviso: algo se deshizo, pero con otra actividad (la vieja ya no existe)
+    const aviso = r.aviso ? ` ${r.aviso}` : "";
     if (r.pendiente) {
-      estado(`No se pudo deshacer todo «${r.texto}» (${r.ultimo || "sin conexión"}). Pulsa Ctrl+Z para reintentarlo.`);
+      estado(`No se pudo deshacer todo «${r.texto}» (${r.ultimo || "sin conexión"}). Pulsa Ctrl+Z para reintentarlo.` + aviso);
     } else if (r.texto) {
-      estado(`Deshecho: ${r.texto}.` + (r.quedan ? ` Ctrl+Z otra vez: ${r.siguiente} (quedan ${r.quedan}).` : ""));
+      estado(`Deshecho: ${r.texto}.` + (r.quedan ? ` Ctrl+Z otra vez: ${r.siguiente} (quedan ${r.quedan}).` : "") + aviso);
     }
   } finally {
     st.ocupado = false;

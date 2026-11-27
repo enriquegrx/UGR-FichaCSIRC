@@ -77,6 +77,10 @@ def abrir_editar(app):
                                    parent=top)
             return
         actividad = c_a.get() or None
+        if actividad == apunte["actividad"]:
+            # sin cambiar: no se manda (si ya no existe en la tarea, el motor
+            # rechazaria el cambio y no se podrian corregir las horas)
+            actividad = None
         comentario = e_c.get().strip()
         top.destroy()
         app.status.config(text="Guardando cambios...")
@@ -98,6 +102,8 @@ def abrir_editar(app):
     btns.grid(row=5, column=0, columnspan=2, sticky="e", pady=(10, 0))
     ttk.Button(btns, text="Guardar", command=guardar).pack(side="right", padx=4)
     ttk.Button(btns, text="Cancelar", command=top.destroy).pack(side="right")
+    top._horas = e_h               # para los tests
+    return top
 
 
 def abrir_resumen_mes(app):

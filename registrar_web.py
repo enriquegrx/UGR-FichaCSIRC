@@ -545,12 +545,37 @@ def _pin_nuevo(pin):
     return {"hash": _pin_hash(pin, sal), "sal": sal, "iter": PIN_ITERACIONES}
 
 
+# config.json existe pero no se puede leer en este instante (bloqueado por
+# otra escritura, el antivirus...): se trata como "hay PIN", nunca como "no hay"
+PIN_ILEGIBLE = {"ilegible": True}
+PIN_ILEGIBLE_TEXTO = ("No se pudo leer la configuración para comprobar el PIN. "
+                      "Vuelve a probar en un momento.")
+
+# Lo que la copia abierta ejecuta al pulsar otro acceso (Api._otra_copia)
+JS_ABRIR_CONFIGURAR = ('if (typeof abrirConfigurarDesdeFuera === "function") '
+                       'void abrirConfigurarDesdeFuera();')
+JS_POR_COMPLETAR = 'if (typeof entrarPendientes === "function") entrarPendientes();'
+
+
 def _pin_guardado():
-    p = (ccore.cargar_previa() or {}).get("pin")
+    """El PIN de config.json, None si no hay, o PIN_ILEGIBLE si el fichero no
+    se puede leer ahora (antes eso contaba como "sin PIN": la app nacia
+    desbloqueada, no se bloqueaba y aceptaba cualquier PIN). Un fichero roto
+    de verdad (no un bloqueo pasajero) sigue contando como sin PIN: no hay
+    nada que proteger en el y la app no podria desbloquearse nunca."""
+    try:
+        cfg = ccore.leer_para_cambiar(intentos=3, espera=0.1)
+    except ccore.ConfigIlegible as e:
+        if e.danado:
+            return None
+        return PIN_ILEGIBLE
+    p = cfg.get("pin")
     return p if isinstance(p, dict) and p.get("hash") and p.get("sal") else None
 
 
 def _pin_correcto(pin, guardado):
+    if guardado.get("ilegible"):
+        return False
     calc = _pin_hash(str(pin or "").strip(), guardado["sal"],
                      int(guardado.get("iter", PIN_ITERACIONES)))
     return hmac.compare_digest(calc, guardado["hash"])
@@ -585,6 +610,7 @@ class Api:
         self._ventana = None      # ventana pywebview (dialogo de guardar)
         self._desbloqueada = _pin_guardado() is None
         self._de_cero = False     # se borro la config por olvidar el PIN
+        self._candado_completar = threading.Lock()   # un "Completar" cada vez
 
     def _exigir_desbloqueo(self):
         if not self._desbloqueada:
@@ -627,6 +653,8 @@ class Api:
         if guardado is None:
             self._desbloqueada = True
             return {"ok": True}
+        if guardado.get("ilegible"):
+            return {"error": PIN_ILEGIBLE_TEXTO}
         intentos = (ccore.cargar_previa() or {}).get("pin_intentos") or {}
         ahora = dt.datetime.now()
         try:
@@ -679,6 +707,8 @@ class Api:
         (la app puede estar abierta en un equipo desatendido)."""
         self._exigir_desbloqueo()
         guardado = _pin_guardado()
+        if guardado is not None and guardado.get("ilegible"):
+            return {"error": PIN_ILEGIBLE_TEXTO}
         if guardado is not None and not _pin_correcto(actual, guardado):
             return {"error": "El PIN actual no es correcto."}
         pin = _pin_formato(nuevo)
@@ -692,6 +722,8 @@ class Api:
     def pin_quitar(self, actual):
         self._exigir_desbloqueo()
         guardado = _pin_guardado()
+        if guardado is not None and guardado.get("ilegible"):
+            return {"error": PIN_ILEGIBLE_TEXTO}
         if guardado is not None and not _pin_correcto(actual, guardado):
             return {"error": "El PIN actual no es correcto."}
         _config_cambiar(pin=None, pin_intentos=None)
@@ -966,7 +998,7 @@ class Api:
     def _pintar_mes(self, anio, mes, semanas, fallos):
         hoy = dt.date.today()
         acts = actividades_de_permiso()
-        filas, reg, obj, obj_hoy = [], 0.0, 0.0, 0.0
+        filas, reg, obj, obj_hoy, reg_hoy = [], 0.0, 0.0, 0.0, 0.0
         for lunes in semanas:
             fila = []
             for i in range(5):
@@ -980,15 +1012,18 @@ class Api:
                     obj += o
                     if d <= hoy:
                         obj_hoy += o
+                        reg_hoy += t["reg"]
             filas.append(fila)
-        al_dia = reg >= obj_hoy - 0.001
+        # "al dia": lo puesto hasta hoy frente al objetivo hasta hoy (las
+        # vacaciones ya imputadas la semana que viene no tapan los huecos)
+        al_dia = reg_hoy >= obj_hoy - 0.001
         total_dias = len(semanas) * 5
         return {
             "titulo": f"{self.MESES[mes - 1].capitalize()} {anio}",
             "anio": anio, "mes": mes,
             "total": f"{_horas(reg)} / {_horas(obj)}",
             "al_dia": al_dia,
-            "estado": "Al día ✔" if al_dia else f"Te faltan {_horas(obj_hoy - reg)}",
+            "estado": "Al día ✔" if al_dia else f"Te faltan {_horas(obj_hoy - reg_hoy)}",
             "frac": round(max(0.0, min(reg / obj if obj else 0.0, 1.0)), 3),
             "conexion": "error" if fallos >= total_dias else ("warn" if fallos else "ok"),
             "conexion_detalle": self._detalle_conexion(fallos),
@@ -1574,16 +1609,31 @@ class Api:
                     "pendiente": False, **self.deshacer_estado()}
         accion = self._pila.pop()
         restaurados, errores, ultimo, fallidos = 0, 0, "", []
+        sin_actividad = []     # actividades que ya no existen en su tarea
         for p in reversed(accion["pasos"]):
             try:
                 if p["tipo"] == "crear":
-                    nuevo = core.crear_entrada(p["fecha"], p["wp_id"], p["horas"],
-                                               p["comentario"], p["actividad"])
+                    try:
+                        nuevo = core.crear_entrada(p["fecha"], p["wp_id"], p["horas"],
+                                                   p["comentario"], p["actividad"])
+                    except core.ActividadNoDisponible:
+                        # un apunte antiguo cuya actividad ya no esta en la tarea:
+                        # reintentarlo daria siempre el mismo error y atascaria
+                        # la pila. Se recrea con la de por defecto, avisando.
+                        nuevo = core.crear_entrada(p["fecha"], p["wp_id"], p["horas"],
+                                                   p["comentario"], None)
+                        sin_actividad.append(p["actividad"])
                     if nuevo and p.get("id_original"):
                         self._ids[str(p["id_original"])] = str(nuevo)
                 elif p["tipo"] == "editar":
-                    core.actualizar_entrada(self._id_actual(p["id"]), p["horas"], p["comentario"],
-                                            p["actividad"] or None, p["wp_id"])
+                    eid = self._id_actual(p["id"])
+                    try:
+                        core.actualizar_entrada(eid, p["horas"], p["comentario"],
+                                                p["actividad"] or None, p["wp_id"])
+                    except core.ActividadNoDisponible:
+                        # igual: se devuelven horas y comentario, la actividad se queda
+                        core.actualizar_entrada(eid, p["horas"], p["comentario"], None, p["wp_id"])
+                        sin_actividad.append(p["actividad"])
                 else:
                     core.eliminar_entrada(self._id_actual(p["id"]))
                 restaurados += 1
@@ -1604,8 +1654,14 @@ class Api:
         if fallidos:
             # en su orden original, para que el proximo Ctrl+Z los reintente
             self._pila.append({"texto": accion["texto"], "pasos": list(reversed(fallidos))})
+        aviso = ""
+        if sin_actividad:
+            nombres = ", ".join(f"«{a}»" for a in dict.fromkeys(sin_actividad))
+            aviso = (f"La actividad {nombres} ya no está disponible en su tarea: "
+                     "se ha dejado la que había o la de por defecto; cámbiala si hace falta.")
         return {"restaurados": restaurados, "errores": errores, "ultimo": ultimo,
-                "texto": accion["texto"], "pendiente": bool(fallidos), **self.deshacer_estado()}
+                "texto": accion["texto"], "pendiente": bool(fallidos), "aviso": aviso,
+                **self.deshacer_estado()}
 
     # ---- editar un dia entero (boton derecho -> Editar dia) ----
     def guardar_dia(self, fecha, cambios):
@@ -1642,10 +1698,12 @@ class Api:
 
         hechos, errores, ultimo, deshacer = 0, 0, "", []
         for a, h, act in editar:
+            cambia_act = bool(act) and act != a["actividad"]     # si no cambia, ni se mira
             try:
-                core.actualizar_entrada(a["id"], h, a["comentario"], act or None, a["wp_id"])
+                core.actualizar_entrada(a["id"], h, a["comentario"], act if cambia_act else None, a["wp_id"])
                 deshacer.append({"tipo": "editar", "id": a["id"], "horas": a["horas"],
-                                 "comentario": a["comentario"], "actividad": a["actividad"],
+                                 "comentario": a["comentario"],
+                                 "actividad": a["actividad"] if cambia_act else None,
                                  "wp_id": a["wp_id"]})
                 hechos += 1
             except Exception as e:
@@ -1830,11 +1888,18 @@ class Api:
         if apunte.get("destino") == "inari":
             return {"error": "Para corregir un slot de INARI, bórralo y vuelve a registrarlo."}
         comentario = apunte["comentario"] if comentario is None else (comentario or "").strip()
-        actividad = apunte["actividad"] if actividad is None else actividad
-        core.actualizar_entrada(entry_id, horas, comentario, actividad or None, apunte["wp_id"])
+        # la actividad solo se manda si cambia (la de un apunte antiguo puede
+        # no estar ya en la tarea: eso no debe impedir corregir las horas)
+        cambia_act = bool(actividad) and actividad != apunte["actividad"]
+        try:
+            core.actualizar_entrada(entry_id, horas, comentario, actividad if cambia_act else None,
+                                    apunte["wp_id"])
+        except core.ActividadNoDisponible as e:
+            return {"error": str(e)}
         self._apilar(f"cambiar «{apunte.get('wp_titulo') or 'un apunte'}» del {_dia_corto(fecha)}",
                      [{"tipo": "editar", "id": apunte["id"], "horas": apunte["horas"],
-                       "comentario": apunte["comentario"], "actividad": apunte["actividad"],
+                       "comentario": apunte["comentario"],
+                       "actividad": apunte["actividad"] if cambia_act else None,
                        "wp_id": apunte["wp_id"]}])
         return {"ok": True, "puede_deshacer": True, "quedan": len(self._pila)}
 
@@ -2301,11 +2366,19 @@ class Api:
     # ---- copiar dia / semana anterior ----
     def _copiar(self, pares, saltar_no_laborables):
         """pares: [(iso_destino, apuntes_origen)]. Nunca a ciegas: un dia que no
-        se pudo leer se salta (podria duplicar), igual que la app de verdad."""
-        creados = saltados = errores = 0
+        se pudo leer se salta (podria duplicar), igual que la app de verdad.
+        Un dia de teletrabajo con INARI tambien se salta (como Completar y la
+        plantilla de semana): ese dia se pinta con INARI, asi que lo creado en
+        ProyectosTIC no se veria y se podria duplicar sin saberlo."""
+        creados = saltados = errores = dias_inari = 0
         ultimo = ""
         deshacer = []
+        con_inari = destinos.configurado()
         for iso, apuntes in pares:
+            if con_inari and core.es_teletrabajo(iso):
+                # aparte: no es que "ya existieran" (la interfaz lo decia asi)
+                dias_inari += 1
+                continue
             if saltar_no_laborables and core.es_no_laborable(iso):
                 saltados += len(apuntes)
                 continue
@@ -2330,6 +2403,7 @@ class Api:
                     ultimo = str(e)
         self._apilar(f"copiar {creados} apunte(s)", deshacer)
         return {"creados": creados, "saltados": saltados, "errores": errores,
+                "dias_inari": dias_inari,
                 "ultimo": ultimo, "puede_deshacer": bool(deshacer), "quedan": len(self._pila)}
 
     def preparar_copia_dia(self, dias_iso, origen=None):
@@ -2338,6 +2412,12 @@ class Api:
         el resumen para confirmar, o {'vacio': ...}."""
         if not dias_iso:
             return {"error": "Marca al menos un día de destino."}
+        # los de teletrabajo con INARI no se ofrecen: _copiar los saltaria igual
+        con_inari = destinos.configurado()
+        dias_iso = [i for i in dias_iso if not (con_inari and core.es_teletrabajo(i))]
+        if not dias_iso:
+            return {"error": "Esos días son de teletrabajo con INARI: ahí no se copia "
+                             "(se rellenan con INARI)."}
         if origen:
             o = dt.date.fromisoformat(origen)
             apuntes = [a for a in core.entradas_dia(origen) if a.get("destino", "op") == "op"]
@@ -2572,7 +2652,7 @@ class Api:
             por_dia.setdefault(a["fecha"], []).append(a)
         acts = actividades_de_permiso()
         con_inari = destinos.configurado()
-        obj_total = obj_periodo = reg_hoy = exceso = faltan = permisos = 0.0
+        obj_total = obj_periodo = reg_hoy = reg_finde = exceso = faltan = permisos = 0.0
         dias_lab = incompletos = racha = tele = guardias = 0
         lista_incompletos = []
         obj_mes, reg_mes = collections.Counter(), collections.Counter()
@@ -2582,6 +2662,10 @@ class Api:
             ap = por_dia.get(iso, [])
             reg = horas_dia(ap)
             reg_mes[d.month] += reg
+            if d.weekday() >= 5 and d <= hoy:
+                # sabado o domingo ya pasado: lo puesto para compensar cuenta
+                # para "Al dia" (como antes, cuando se comparaba con el total)
+                reg_finde += reg
             # objetivo del periodo entero (tambien lo que queda por venir)
             if d.weekday() < 5 and not (con_inari and core.es_teletrabajo(iso)):
                 obj_periodo += objetivo_dia(d, ap, acts)
@@ -2643,12 +2727,15 @@ class Api:
         permisos += sum(a["horas"] for a in apuntes
                         if str(a.get("actividad") or "").strip().lower() in acts)
         # "Como va" (lo que era el Resumen del mes): lo registrado frente al
-        # objetivo hasta hoy y al del periodo entero
-        al_dia = total >= obj_total - 0.001
+        # objetivo hasta hoy y al del periodo entero. "Al dia" compara lo puesto
+        # hasta hoy (no lo ya imputado en dias que vienen) con el objetivo hasta hoy;
+        # las horas de un fin de semana ya pasado, en ProyectosTIC, tambien cuentan
+        puesto = reg_hoy + reg_finde
+        al_dia = puesto >= obj_total - 0.001
         return {
             "como_va": {"al_dia": al_dia, "objetivo_hoy": _horas(obj_total), "objetivo_periodo": _horas(obj_periodo),
                         "frac": round(max(0.0, min(total / obj_periodo if obj_periodo else 0.0, 1.0)), 3),
-                        "estado": "Al día ✔" if al_dia else f"Te faltan {_horas(obj_total - total)} para estar al día",
+                        "estado": "Al día ✔" if al_dia else f"Te faltan {_horas(obj_total - puesto)} para estar al día",
                         "incompletos": lista_incompletos},
             "periodo": periodo, "titulo": titulo, "desde": desde.isoformat(), "hasta": hasta.isoformat(),
             "total": _horas(total), "cumplida": round(100 * reg_hoy / obj_total) if obj_total else None,
@@ -2773,7 +2860,18 @@ class Api:
         entre varias (reparto = [{wp_id, actividad, peso}], p. ej. 70/30), a
         cuartos de hora y sumando justo lo que falta. Lo que falta se calcula
         ahora, con lo que haya en ProyectosTIC (no con lo que se pinto hace un
-        rato). Todo va en una sola accion de Deshacer."""
+        rato). Todo va en una sola accion de Deshacer.
+        Uno cada vez: dos a la vez (dos clics en "Completar hoy con..." de la
+        bandeja con ProyectosTIC lento, o bandeja y ventana) leian la misma
+        falta y la fichaban dos veces."""
+        if not self._candado_completar.acquire(blocking=False):
+            return {"error": "Ya se está completando: espera a que acabe y mira el resultado."}
+        try:
+            return self._completar_dias(dias_iso, wp_id, actividad, comentario, reparto)
+        finally:
+            self._candado_completar.release()
+
+    def _completar_dias(self, dias_iso, wp_id, actividad, comentario, reparto):
         dias = sorted({str(i) for i in dias_iso or []})
         if not dias:
             return {"error": "Marca al menos un día."}
@@ -2897,54 +2995,8 @@ class Api:
             return {"por_tarea": {}}
         return {"por_tarea": comentarios_por_tarea(apuntes, core.comentario_guardia() or "")}
 
-    # ---- resumen del mes (una consulta por rango, no una por dia) ----
-    def resumen_mes(self, anio, mes):
-        anio, mes = int(anio), int(mes)
-        ultimo = calendar.monthrange(anio, mes)[1]
-        dias = [dt.date(anio, mes, n) for n in range(1, ultimo + 1)]
-        hoy = dt.date.today()
-        inari_cfg = destinos.configurado()
-        por_dia = {}
-        for a in core.entradas_rango(dias[0].isoformat(), dias[-1].isoformat()):
-            por_dia.setdefault(a["fecha"], []).append(a)
-        total = obj_hoy = obj_mes = tt_horas = 0.0
-        tt_dias = 0
-        incompletos = []
-        acts = actividades_de_permiso()
-        for d in dias:
-            if d.weekday() >= 5:
-                continue
-            iso = d.isoformat()
-            obj = objetivo_dia(d, por_dia.get(iso), acts)
-            obj_mes += obj
-            # En un dia de teletrabajo cuentan las horas de INARI, no las de
-            # ProyectosTic: cubos disjuntos, sin doble conteo.
-            if inari_cfg and core.es_teletrabajo(iso):
-                reg = round(destinos.horas_dia(iso), 2)
-                if reg:
-                    tt_horas += reg
-                    tt_dias += 1
-            else:
-                reg = horas_dia(por_dia.get(iso))
-            total += reg
-            if d <= hoy:
-                obj_hoy += obj
-                if obj and reg < obj - 0.001:
-                    incompletos.append({"iso": iso,
-                                        "dia": f"{core.DIAS_ES[d.weekday()]} {d.strftime('%d/%m')}",
-                                        "horas": f"{_horas(reg)} / {_horas(obj)}"})
-        al_dia = total >= obj_hoy - 0.001
-        meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
-                 "septiembre", "octubre", "noviembre", "diciembre"]
-        return {"titulo": f"{meses[mes - 1].capitalize()} {anio}",
-                "registrado": _horas(total), "objetivo_hoy": _horas(obj_hoy),
-                "objetivo_mes": _horas(obj_mes), "al_dia": al_dia,
-                "estado": "Al día ✔" if al_dia else
-                          f"Te faltan {_horas(obj_hoy - total)} para estar al día",
-                "frac": round(max(0.0, min(total / obj_mes if obj_mes else 0.0, 1.0)), 3),
-                "teletrabajo": (f"Incluye teletrabajo en INARI: {_horas(tt_horas)} "
-                                f"en {tt_dias} día(s)") if tt_dias else "",
-                "incompletos": incompletos}
+    # (resumen_mes ya no existe: "Como va" de Estadisticas y la franja, con
+    # resumen_franja, lo sustituyeron y la interfaz no lo llamaba)
 
     # ---- exportar CSV ----
     def exportar_csv(self, desde, hasta):
@@ -2962,7 +3014,12 @@ class Api:
         if not ruta:
             return {"cancelado": True}
         total = sum(a["horas"] for a in apuntes)
-        with open(ruta, "w", encoding="utf-8-sig", newline="") as fh:
+        try:
+            fh = open(ruta, "w", encoding="utf-8-sig", newline="")
+        except OSError as e:
+            return {"error": "No se pudo guardar el CSV: si lo tienes abierto en Excel, "
+                             f"ciérralo y vuelve a exportar ({e.strerror or e})."}
+        with fh:
             w = csv.writer(fh, delimiter=";")
             w.writerow(["Fecha", "Horas", "Tarea", "Actividad", "Comentario"])
             for a in apuntes:
@@ -3510,7 +3567,12 @@ class Api:
         festivos, permisos, plantillas...) y recarga el motor con ellas."""
         self._exigir_desbloqueo()
         pin = None
-        if d.get("pin_si") and not _pin_guardado():
+        guardado = _pin_guardado()
+        if d.get("pin_si") and guardado is not None and guardado.get("ilegible"):
+            # antes contaba como "ya hay PIN" y el pedido se descartaba sin decirlo
+            return {"error": "No se pudo leer la configuración para guardar el PIN. "
+                             "Vuelve a probar en un momento."}
+        if d.get("pin_si") and not guardado:
             pin = _pin_formato(d.get("pin"))
             if pin is None or pin != str(d.get("pin2") or "").strip():
                 return {"error": "Revisa el PIN: de 4 a 8 cifras y el mismo las dos veces."}
@@ -3545,7 +3607,7 @@ class Api:
         })
         if pin:
             cfg["pin"] = _pin_nuevo(pin)
-        elif not _pin_guardado():
+        elif not guardado:
             cfg["pin_sugerencia_hasta"] = (dt.date.today() + dt.timedelta(
                 days=PIN_SUGERENCIA_DIAS)).isoformat()
         # recien configurada: sus novedades no son "nuevas" para nadie (la primera
@@ -3654,14 +3716,26 @@ class Api:
 
     def _otra_copia(self, args):
         """Se ha pulsado el acceso con esta ya abierta (quiza escondida en la
-        bandeja): mostrar la ventana, y abrir Por completar si lo pide."""
+        bandeja): mostrar la ventana, y abrir Por completar si lo pide.
+        --configurar (el acceso del menu Inicio): el asistente se abre en ESTA
+        copia, para que al guardar recargue su motor; antes arrancaba otra y
+        esta seguia con la configuracion vieja (y pisaba favoritas, festivos...)."""
         if getattr(self, "_bandeja", None):
             self._bandeja.mostrar()
         elif self._ventana is not None:
             self._ventana.show()
             self._ventana.restore()
-        if "--por-completar" in args and self._ventana is not None:
-            self._ventana.evaluate_js("entrarPendientes()")
+        if self._ventana is None:
+            return
+        # Solo en la app (index.html): en el asistente ninguna de las dos existe
+        # (antes se recargaba configurar.html y se perdia lo escrito en los
+        # pasos, o saltaba un ReferenceError con --por-completar).
+        if "--configurar" in args:
+            # pregunta antes si hay un dialogo a medias o algo en curso (void: no
+            # esperar a la respuesta del usuario en el hilo que escucha)
+            self._ventana.evaluate_js(JS_ABRIR_CONFIGURAR)
+        elif "--por-completar" in args:
+            self._ventana.evaluate_js(JS_POR_COMPLETAR)
 
     def bandeja_pendientes(self, n):
         """El numero de "Por completar (n)" en el menu del icono."""
@@ -3992,10 +4066,14 @@ def main():
     asistente = core is None or "--configurar" in sys.argv[1:]
     # Una sola abierta: si ya hay una (p. ej. escondida en la bandeja), se le
     # pide que se muestre y esta copia sale. Antes, el acceso del escritorio
-    # arrancaba otra que no llegaba a verse.
+    # arrancaba otra que no llegaba a verse. Con --configurar tambien: la
+    # abierta abre el asistente en su ventana (y recarga su motor al guardar).
     import instancia
     carpeta_config = os.path.dirname(ccore.CONFIG_PATH)
-    if not asistente and instancia.avisar_a_la_abierta(carpeta_config, sys.argv[1:]):
+    # Tambien sin motor (no cargo por un error o porque config.json estaba
+    # ocupado un instante): antes arrancaba otra que se ponia a escuchar,
+    # pisaba instancia.json y la de la bandeja dejaba de ser localizable.
+    if instancia.avisar_a_la_abierta(carpeta_config, sys.argv[1:]):
         return
     pagina = "configurar.html" if asistente else "index.html"
     con_bandeja = _usar_bandeja(asistente)
@@ -4013,10 +4091,12 @@ def main():
             core.LOG.warning("No se pudo poner el icono en la bandeja: %s", e)
             if escondida:
                 api._ventana.show()
-    if not asistente:
-        try:
-            instancia.escuchar(carpeta_config, api._otra_copia)
-        except OSError as e:               # sin ello, solo se pierde lo de "una sola"
+    # Tambien la del asistente: al guardar pasa a ser la app (index.html), y el
+    # acceso del escritorio debe mostrarla en vez de abrir otra.
+    try:
+        instancia.escuchar(carpeta_config, api._otra_copia)
+    except OSError as e:                   # sin ello, solo se pierde lo de "una sola"
+        if core is not None:
             core.LOG.warning("No se pudo vigilar otras copias abiertas: %s", e)
     webview.start()
 

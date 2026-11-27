@@ -77,9 +77,33 @@ class TestEstadisticas(unittest.TestCase):
         c = r["como_va"]
         self.assertFalse(c["al_dia"])
         self.assertEqual((c["objetivo_hoy"], c["objetivo_periodo"]), ("63h", "147h"))   # 21 laborables x 7
-        self.assertEqual(c["estado"], "Te faltan 7h para estar al día")             # 63 - 56
+        # 63 - 54: las 2 h del 20 (futuro) no tapan los huecos de hasta hoy
+        self.assertEqual(c["estado"], "Te faltan 9h para estar al día")
+
+    def test_lo_imputado_en_dias_futuros_no_deja_al_dia(self):
+        # vacaciones ya imputadas la semana que viene (35 h) con huecos hasta hoy
+        futuras = [ap(f"2026-11-{n}", "30", "Vacaciones", 7, "Vacaciones") for n in range(16, 21)]
+        with mock.patch.object(core, "entradas_rango",
+                               side_effect=lambda d, h: [a for a in APUNTES + futuras if d <= a["fecha"] <= h]):
+            c = self.api.estadisticas("mes", "2026-11-12", hoy=HOY)["como_va"]
+        self.assertFalse(c["al_dia"])
+        self.assertEqual(c["estado"], "Te faltan 9h para estar al día")
         self.assertEqual([x["iso"] for x in c["incompletos"]], ["2026-11-05", "2026-11-12"])
         self.assertEqual(c["incompletos"][0], {"iso": "2026-11-05", "dia": "Jueves 05/11", "horas": "4h / 7h"})
+
+    def test_horas_de_fin_de_semana_ya_pasado_cuentan_para_al_dia(self):
+        # el sabado 7 se pusieron 3 h para compensar; el sabado 14 aun no ha llegado
+        finde = [ap("2026-11-07", "10", "Mantenimientos", 3), ap("2026-11-14", "10", "Mantenimientos", 5)]
+        with mock.patch.object(core, "entradas_rango",
+                               side_effect=lambda d, h: [a for a in APUNTES + finde if d <= a["fecha"] <= h]):
+            c = self.api.estadisticas("mes", "2026-11-12", hoy=HOY)["como_va"]
+        self.assertEqual(c["estado"], "Te faltan 6h para estar al día")   # 63 - (54 + 3)
+        finde.append(ap("2026-11-08", "10", "Mantenimientos", 6))
+        with mock.patch.object(core, "entradas_rango",
+                               side_effect=lambda d, h: [a for a in APUNTES + finde if d <= a["fecha"] <= h]):
+            c = self.api.estadisticas("mes", "2026-11-12", hoy=HOY)["como_va"]
+        self.assertTrue(c["al_dia"])
+        self.assertEqual(c["estado"], "Al día ✔")
 
     def test_racha_hasta_ayer(self):
         r = self.api.estadisticas("mes", "2026-11-12", hoy=dt.date(2026, 11, 11))
