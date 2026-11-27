@@ -223,8 +223,9 @@ function dlgEditarDia(dia, { nueva = false, tarea = null, horas = null } = {}) {
       f.act.replaceWith(sel);
       f.act = sel;
       const r = await sel.cargar();
-      // si mientras llegaba se eligio otra tarea, esta respuesta ya no vale
-      if (f.act !== sel) return;
+      // si mientras llegaba se eligio otra tarea o se reescribio el campo,
+      // esta respuesta ya no vale (ni su comentario ni quitar el foco)
+      if (f.act !== sel || f.wpId !== Number(t.id)) return;
       f.comentario = r.comentario || "";
       f.horas.focus();
     };
@@ -1302,7 +1303,9 @@ function dlgCopiarPend(dias, datos) {
       hecho = true;
       cerrarDialogo();
       let res = v;
-      try { if (trabajo && (await trabajo()) === false) res = false; } finally { resolver(res); }
+      // si el trabajo lanza (llamar() ya ha avisado), no se ha copiado: las
+      // marcas se quedan
+      try { if (trabajo && (await trabajo()) === false) res = false; } catch (_e) { res = false; } finally { resolver(res); }
     };
     d.cerrar = () => fin(false);
     const [, m, dd] = (datos?.modelo || "--").split("-");
@@ -1342,7 +1345,8 @@ function dlgBuscarApuntes() {
     info.textContent = "Buscando…";
     let r;
     try { r = await llamar("buscar_apuntes", q, Number(anio.value)); } catch (_e) {
-      if (mio === seq) { info.textContent = "No se pudo buscar: vuelve a intentarlo."; info.className = "nota rojo"; }
+      // sin los resultados de la busqueda anterior debajo, y con Reintentar como los paneles
+      if (mio === seq) { info.textContent = "No se pudo buscar."; info.className = "nota rojo"; lista.replaceChildren(sinCargar(buscar)); }
       return;
     }
     if (mio !== seq) return;
@@ -3757,9 +3761,11 @@ async function dlgCopiarDia(destino = null, origen = null) {
     actualizarTotales(); return false;
   }
   estado("Copiando…");
-  await informarLote(await llamar("ejecutar_copia"), {
+  const hecho = await llamar("ejecutar_copia");
+  await informarLote(hecho, {
     hecho: (n) => `Copiados ${n} apuntes.`, nada: "No se copió nada: esas tareas ya estaban." });
-  return true;
+  // con error o sin copiar nada, Por completar conserva las marcas
+  return !hecho.error && !!hecho.creados;
 }
 
 // Varios dias copiados (Ctrl+C con varios marcados): el motor dice que dia va

@@ -106,8 +106,16 @@ async function vConexion() {
     await avisar("Faltan datos", "Escribe la URL y la API key.");
     return false;
   }
-  if (W.probada === `${W.d.url}|${W.d.key}`) return true;
-  if (await probar($("c-msg"))) return true;
+  // si se corrige la URL o la clave mientras se prueba, se prueba otra vez
+  // lo nuevo: no se avanza con unos datos que nadie ha probado
+  for (;;) {
+    const datos = `${W.d.url}|${W.d.key}`;
+    if (W.probada === datos) return true;
+    const bien = await probar($("c-msg"));
+    if (datos !== `${W.d.url}|${W.d.key}`) continue;
+    if (bien) return true;
+    break;
+  }
   return preguntar("Sin conexión", `${$("c-msg").textContent}\n\n¿Continuar de todas formas?`);
 }
 
