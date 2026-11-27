@@ -1880,26 +1880,59 @@ def validar_franjas(franjas):
     return problemas
 
 
+def objetivo_con_permisos(d, apuntes):
+    """Objetivo del dia contando un permiso IMPUTADO como actividad: va en
+    jornada oficial, asi que suma el desayuno (como registrar_web.objetivo_dia
+    y objetivo_dia de la 4.x)."""
+    obj = objetivo_de(d)
+    if not obj or not apuntes or es_verano(d):
+        return obj
+    acts = {actividad_de_permiso(t["id"]).lower() for t in permisos_tipos()} - {""}
+    if any(str(a.get("actividad") or "").strip().lower() in acts for a in apuntes):
+        return round(obj + desayuno(), 2)
+    return obj
+
+
+def falta_del_dia(d, apuntes, con_inari):
+    """(registrado, objetivo) de un dia al que le faltan horas, o None si no
+    le falta nada o ese dia no se ficha aqui. Como Por completar y la 4.x: con
+    INARI, el teletrabajo va alli; un permiso imputado suma el desayuno."""
+    if con_inari and es_teletrabajo(d.isoformat()):
+        return None
+    obj = objetivo_con_permisos(d, apuntes)
+    reg = sum(a["horas"] for a in apuntes)
+    return (reg, obj) if obj and reg < obj - 0.001 else None
+
+
+def _inari_configurado():
+    try:
+        import destinos
+        return destinos.configurado()
+    except Exception:
+        return False
+
+
 def dias_pendientes_semana(referencia=None, incluir_futuros=False):
     """Dias laborables de la semana de 'referencia' que aun no llegan a su
     jornada. Devuelve lista de (dia, registrado, objetivo), o None si no hay
     conexion (para no molestar con un aviso cuando la culpa es la red)."""
     hoy = referencia or _hoy()
     lunes = hoy - dt.timedelta(days=hoy.weekday())
+    con_inari = _inari_configurado()
     pendientes = []
     for i in range(5):
         d = lunes + dt.timedelta(days=i)
         if not incluir_futuros and d > hoy:
             continue
-        obj = objetivo_de(d)
-        if not obj:
+        if not objetivo_de(d) or (con_inari and es_teletrabajo(d.isoformat())):
             continue
         try:
-            reg = sum(a["horas"] for a in entradas_dia(d.isoformat()))
+            apuntes = entradas_dia(d.isoformat())
         except Exception:
             return None
-        if reg < obj - 0.001:
-            pendientes.append((d, reg, obj))
+        falta = falta_del_dia(d, apuntes, con_inari)
+        if falta:
+            pendientes.append((d, *falta))
     return pendientes
 
 

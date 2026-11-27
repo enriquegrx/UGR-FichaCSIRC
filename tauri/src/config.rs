@@ -46,6 +46,30 @@ pub fn crear_privado(ruta: &Path) -> std::io::Result<std::fs::File> {
     o.open(ruta)
 }
 
+/// Copia un fichero creando el destino con crear_privado (fs::copy conservaria
+/// los permisos del original, 0644 si lo creo una version anterior).
+pub fn copiar_privado(origen: &Path, destino: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let datos = std::fs::read(origen)?;
+    let resultado = (|| {
+        let mut f = crear_privado(destino)?;
+        f.write_all(&datos)?;
+        f.sync_all()
+    })();
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(destino);
+    }
+    resultado
+}
+
+/// Texto de config.json. El error de fuera es de E/S (no existe o bloqueado:
+/// el fichero puede estar bien); el de dentro, que no es UTF-8 (DAÑADO, p. ej.
+/// guardado en ANSI con tildes desde el Bloc de notas), como en la 3.x.
+fn texto_de(ruta: &Path) -> std::io::Result<Result<String, String>> {
+    let bytes = std::fs::read(ruta)?;
+    Ok(String::from_utf8(bytes).map_err(|_| "no está en UTF-8".to_string()))
+}
+
 /// Como create_dir_all, solo para su dueño (0700 en Linux y macOS).
 pub fn crear_carpeta_privada(dir: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
@@ -78,7 +102,7 @@ pub fn ruta_config() -> PathBuf {
             if let Some(dir) = destino.parent() {
                 let _ = crear_carpeta_privada(dir);
             }
-            let _ = std::fs::copy(&real, &destino);
+            let _ = copiar_privado(&real, &destino);
         }
     }
     destino
@@ -96,12 +120,13 @@ struct Ilegible {
 fn leer_de_con_motivo(ruta: &Path) -> Result<Map<String, Value>, Ilegible> {
     let (mut ultimo, mut danado) = (String::new(), false);
     for i in 0..6 {
-        match std::fs::read_to_string(ruta) {
-            Ok(t) => match serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')) {
+        match texto_de(ruta) {
+            Ok(Ok(t)) => match serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')) {
                 Ok(Value::Object(m)) => return Ok(m),
                 Ok(_) => (ultimo, danado) = ("no es una configuración".into(), true),
                 Err(e) => (ultimo, danado) = (e.to_string(), true),
             },
+            Ok(Err(e)) => (ultimo, danado) = (e, true),
             Err(e) => (ultimo, danado) = (e.to_string(), false),
         }
         if i < 5 {
@@ -179,8 +204,11 @@ fn modificar_en<R>(ruta: &Path, danado_vale_vacio: bool, f: impl FnOnce(&mut Map
         match leer_de_con_motivo(ruta) {
             Ok(m) => m,
             Err(Ilegible { danado: true, .. }) if danado_vale_vacio => {
+                // sin la copia al lado no se sustituye: se perderia lo que habia
                 let sello = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let _ = std::fs::copy(ruta, ruta.with_extension(format!("json.danado-{sello}")));
+                copiar_privado(ruta, &ruta.with_extension(format!("json.danado-{sello}"))).map_err(|e| {
+                    format!("La configuración está dañada y no se pudo guardar una copia de ella ({e}). No se ha guardado nada.")
+                })?;
                 Map::new()
             }
             Err(e) => return Err(e.mensaje),
@@ -242,10 +270,10 @@ pub fn recuperar_si_hace_falta() -> Option<String> {
 fn recuperar_en(ruta: &Path) -> Option<String> {
     let ruta = ruta.to_path_buf();
     let _turno = CANDADO.lock().unwrap_or_else(|e| e.into_inner());
-    let texto = std::fs::read_to_string(&ruta).ok()?; // sin fichero o bloqueado: nada
-    let actual = match serde_json::from_str::<Value>(texto.trim_start_matches('\u{feff}')) {
-        Ok(Value::Object(m)) => Some(m),
-        _ => None, // roto
+    let texto = texto_de(&ruta).ok()?; // sin fichero o bloqueado: nada
+    let actual = match texto.map(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}'))) {
+        Ok(Ok(Value::Object(m))) => Some(m),
+        _ => None, // roto (o no es UTF-8)
     };
     if actual.as_ref().is_some_and(crate::copias::completa) {
         return None;
@@ -259,7 +287,8 @@ fn recuperar_en(ruta: &Path) -> Option<String> {
         }
     }
     let sello = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let _ = std::fs::copy(&ruta, ruta.with_extension(format!("json.{motivo}-{sello}")));
+    // sin la copia al lado no se rehace: se perderia el fichero tal como estaba
+    copiar_privado(&ruta, &ruta.with_extension(format!("json.{motivo}-{sello}"))).ok()?;
     escribir(&ruta, &nueva).ok()?;
     Some(nombre)
 }
@@ -362,6 +391,53 @@ mod tests {
         modificar_en(&ruta, true, |c| { c.insert("base_url".into(), "https://op".into()); }).unwrap();
         assert_eq!(leer_de(&ruta).unwrap()["base_url"], "https://op");
         assert_eq!(al_lado(&ruta, "config.json.danado-"), 1);
+    }
+
+    /// Guardado en ANSI con el Bloc de notas (é = 0xE9): dañado, no bloqueado.
+    const ANSI: &[u8] = b"{\"base_url\": \"https://op\", \"nombre\": \"Jos\xe9\"}";
+
+    #[test]
+    fn un_fichero_que_no_es_utf8_cuenta_como_danado() {
+        let ruta = carpeta_limpia("ansi");
+        std::fs::write(&ruta, ANSI).unwrap();
+        assert!(leer_de_con_motivo(&ruta).unwrap_err().danado);
+        // guardar a secas no lo pisa...
+        assert!(guardar_valores_en(&ruta, mapa(serde_json::json!({"zoom": 1}))).is_err());
+        assert_eq!(std::fs::read(&ruta).unwrap(), ANSI);
+        // ...pero el asistente lo sustituye y deja el original al lado, tal cual
+        modificar_en(&ruta, true, |c| { c.insert("base_url".into(), "https://op".into()); }).unwrap();
+        assert_eq!(leer_de(&ruta).unwrap()["base_url"], "https://op");
+        let danado = std::fs::read_dir(ruta.parent().unwrap()).unwrap().filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().starts_with("config.json.danado-")).unwrap().path();
+        assert_eq!(std::fs::read(&danado).unwrap(), ANSI);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&danado).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn un_fichero_que_no_es_utf8_se_recupera_de_la_copia() {
+        let ruta = carpeta_limpia("ansi-recuperar");
+        escribir(&ruta, &mapa(serde_json::from_str(BUENA).unwrap())).unwrap(); // deja su copia
+        std::fs::write(&ruta, ANSI).unwrap();
+        assert!(recuperar_en(&ruta).is_some());
+        assert_eq!(leer_de(&ruta).unwrap()["api_key"], "K");
+        assert_eq!(al_lado(&ruta, "config.json.danado-"), 1);
+    }
+
+    #[test]
+    fn copiar_privado_no_deja_nada_si_falla() {
+        let ruta = carpeta_limpia("copiar-falla");
+        std::fs::write(&ruta, BUENA).unwrap();
+        // el destino es una carpeta que no existe: falla y lo dice
+        let destino = ruta.parent().unwrap().join("no-existe").join("x.json");
+        assert!(copiar_privado(&ruta, &destino).is_err());
+        assert!(!destino.exists());
+        let bien = ruta.with_extension("copia");
+        copiar_privado(&ruta, &bien).unwrap();
+        assert_eq!(std::fs::read_to_string(&bien).unwrap(), BUENA);
     }
 
     #[cfg(windows)]

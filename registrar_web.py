@@ -406,6 +406,24 @@ def _lista_a_fecha(lst):
         return "16/06"
 
 
+URL_NO_SEGURA = "La URL tiene que empezar por https:// (la API key no puede viajar sin cifrar)."
+URL_CAMBIADA = "Has cambiado la URL: escribe también la API key de ese servidor."
+
+
+def _url_segura(url):
+    """La API key viaja en cada peticion: solo por https (http, solo en este
+    equipo). Como url_segura de la 4.x."""
+    u = (url or "").lower()
+    if u.startswith("https://"):
+        return True
+    for p in ("http://localhost", "http://127.0.0.1"):
+        if u.startswith(p):
+            resto = u[len(p):]
+            if not resto or resto[0] in "/:":
+                return True
+    return False
+
+
 def _motivo_conexion(e):
     """Error de requests -> frase para el usuario (sin volcar trazas)."""
     txt = str(e)
@@ -3304,14 +3322,34 @@ class Api:
                           for f in previa.get("favoritos", [])],
         }
 
-    def _cfg_key(self, key):
+    def _cfg_key(self, url, key):
+        """La API key escrita, o la guardada si el campo se dejo vacio. La
+        guardada solo vale para SU servidor: con otra URL no se manda a ningun
+        sitio (como clave() de la 4.x)."""
         key = (key or "").strip()
-        return key or (ccore.cargar_previa() or {}).get("api_key", "")
+        previa = ccore.cargar_previa() or {}
+        mismo = str(previa.get("base_url") or "").strip().rstrip("/").lower() == (url or "").lower()
+        return key or (previa.get("api_key", "") if mismo else "")
+
+    def _cfg_conexion(self, url, key):
+        """(url, key, error) para hablar con ProyectosTIC desde el asistente,
+        con las mismas reglas y mensajes que cliente() de la 4.x."""
+        url = (url or "").strip().rstrip("/")
+        if not url:
+            return url, "", "Escribe la URL y la API key."
+        if not _url_segura(url):
+            return url, "", URL_NO_SEGURA
+        key = self._cfg_key(url, key)
+        if not key:
+            if (ccore.cargar_previa() or {}).get("api_key"):
+                return url, "", URL_CAMBIADA
+            return url, "", "Escribe la URL y la API key."
+        return url, key, ""
 
     def cfg_probar(self, url, key):
-        url, key = (url or "").strip().rstrip("/"), self._cfg_key(key)
-        if not url or not key:
-            return {"error": "Escribe la URL y la API key."}
+        url, key, error = self._cfg_conexion(url, key)
+        if error:
+            return {"error": error}
         try:
             me = ccore._api_get(url, key, "/api/v3/users/me")
         except Exception as e:
@@ -3319,17 +3357,21 @@ class Api:
         return {"nombre": me.get("name", "usuario")}
 
     def cfg_proyectos(self, url, key):
+        url, key, error = self._cfg_conexion(url, key)
+        if error:
+            return {"error": error}
         try:
-            elems = ccore._api_get_todos((url or "").strip().rstrip("/"), self._cfg_key(key),
-                                         "/api/v3/projects")
+            elems = ccore._api_get_todos(url, key, "/api/v3/projects")
         except Exception as e:
             return {"error": _motivo_conexion(e)}
         return {"proyectos": [{"id": int(p["id"]), "nombre": p.get("name", "?")} for p in elems]}
 
     def cfg_tareas(self, url, key, pid):
+        url, key, error = self._cfg_conexion(url, key)
+        if error:
+            return {"error": error}
         try:
-            elems = ccore._api_get_todos((url or "").strip().rstrip("/"), self._cfg_key(key),
-                                         f"/api/v3/projects/{int(pid)}/work_packages")
+            elems = ccore._api_get_todos(url, key, f"/api/v3/projects/{int(pid)}/work_packages")
         except Exception as e:
             if "403" in str(e):
                 return {"error": "No tienes permiso para ver las tareas de este proyecto. "
@@ -3373,9 +3415,13 @@ class Api:
             if pin is None or pin != str(d.get("pin2") or "").strip():
                 return {"error": "Revisa el PIN: de 4 a 8 cifras y el mismo las dos veces."}
         url = (d.get("url") or "").strip().rstrip("/")
-        key = self._cfg_key(d.get("key"))
+        key = self._cfg_key(url, d.get("key"))
+        if url and not key and (ccore.cargar_previa() or {}).get("api_key"):
+            return {"error": URL_CAMBIADA}
         if not url or not key:
             return {"error": "Faltan la URL o la API key."}
+        if not _url_segura(url):
+            return {"error": URL_NO_SEGURA}
         val = self.cfg_validar_jornada(d)
         if "error" in val:
             return val
@@ -3688,10 +3734,10 @@ class Api:
                 if d.isoformat() != iso]
         d = dt.date.fromisoformat(iso)
         try:
-            reg = sum(a["horas"] for a in core.entradas_dia(iso))
-            obj = core.objetivo_de(d)
-            if reg < obj - 0.001:
-                pend.append((d, reg, obj))
+            # la misma regla que al montar el aviso (core.falta_del_dia)
+            falta = core.falta_del_dia(d, core.entradas_dia(iso), destinos.configurado())
+            if falta:
+                pend.append((d, *falta))
                 pend.sort()
         except Exception:
             pass

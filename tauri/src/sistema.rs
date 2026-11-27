@@ -101,22 +101,34 @@ pub async fn comprobar_actualizacion(e: &Estado, cfg: &Cfg, forzar: bool) -> Val
 /// Una pagina de las releases de la app en GitHub (nada de otros sitios ni
 /// esquemas: se abre con el programa que el sistema tenga para ella).
 fn es_pagina_de_la_app(url: &str) -> bool {
-    resto_tras(url, &format!("https://github.com/{GITHUB_REPO}/"))
-        .is_some_and(|resto| !resto.contains("..") && !resto.contains('@') && !resto.contains('\\'))
+    tramos_en_el_repo(url).is_some_and(|t| t.len() >= 3 && t[2] == "releases")
 }
 
 /// El instalador de una release de la app en GitHub.
 fn es_instalador_de_la_app(url: &str) -> bool {
-    resto_tras(url, &format!("https://github.com/{GITHUB_REPO}/releases/download/"))
-        .is_some_and(|resto| !resto.contains("..") && !resto.contains('\\')
-            && resto.ends_with(&format!("/{}", modo::INSTALADOR_WINDOWS)))
+    tramos_en_el_repo(url).is_some_and(|t| {
+        t.len() == 6 && t[2] == "releases" && t[3] == "download" && !t[4].is_empty() && t[5] == modo::INSTALADOR_WINDOWS
+    })
 }
 
-/// Lo que sigue a 'prefijo' en 'url' (sin mirar mayusculas: en GitHub da
-/// igual como se escriban el usuario y el repositorio).
-fn resto_tras<'a>(url: &'a str, prefijo: &str) -> Option<&'a str> {
-    let cabeza = url.get(..prefijo.len())?;
-    cabeza.eq_ignore_ascii_case(prefijo).then(|| &url[prefijo.len()..])
+/// Los tramos de la ruta de 'url' si es https://github.com/<GITHUB_REPO>/...
+/// (sin mirar mayusculas en el usuario y el repositorio: en GitHub da igual).
+/// Se mira la URL YA INTERPRETADA, como la abren el navegador y reqwest: asi
+/// un '..' (tambien escrito %2e%2e) o una '\' no la sacan del repositorio.
+/// Sin usuario, puerto, consulta, fragmento ni '%' en la ruta.
+fn tramos_en_el_repo(url: &str) -> Option<Vec<String>> {
+    let u = tauri::Url::parse(url).ok()?;
+    let limpia = u.scheme() == "https" && u.host_str() == Some("github.com") && u.port().is_none()
+        && u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none()
+        && !u.path().contains('%');
+    if !limpia {
+        return None;
+    }
+    let tramos: Vec<String> = u.path_segments()?.map(String::from).collect();
+    let (dueno, repo) = GITHUB_REPO.split_once('/')?;
+    (tramos.len() >= 2 && tramos[0].eq_ignore_ascii_case(dueno) && tramos[1].eq_ignore_ascii_case(repo)
+        && tramos.iter().all(|t| !t.is_empty() && t != "." && t != ".."))
+        .then_some(tramos)
 }
 
 /// Argumentos del instalador al actualizar desde la app. /UPDATE: el
@@ -202,58 +214,45 @@ fn programado_de(xml: &str) -> Option<(String, String)> {
     Some((hora.to_string(), cmd.trim().trim_matches('"').to_string()))
 }
 
-/// Como decodificar, pero solo si el texto sale seguro (UTF-16 o todo ASCII):
-/// para volver a registrar la tarea con su XML, una tilde rota en el usuario
-/// o en la ruta la estropearia.
-fn decodificar_fiable(datos: &[u8]) -> Option<String> {
-    let utf16 = datos.starts_with(&[0xff, 0xfe]) || datos.starts_with(&[0xfe, 0xff]) || datos.iter().take(200).any(|b| *b == 0);
-    (utf16 || datos.is_ascii()).then(|| decodificar(datos))
-}
-
-/// Lo que schtasks /create no deja poner y la tarea del aviso necesita: que
-/// salga tambien con el portatil sin enchufar y, si a esa hora el equipo
-/// estaba apagado, en cuanto se encienda.
-const AJUSTES_TAREA: [(&str, &str); 3] =
-    [("DisallowStartIfOnBatteries", "false"), ("StopIfGoingOnBatteries", "false"), ("StartWhenAvailable", "true")];
-
 fn escapar_xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// El XML de la tarea (el de schtasks /query /xml) con AJUSTES_TAREA y el
-/// ejecutable 'exe'. None si no tiene la forma esperada.
-fn con_ajustes(xml: &str, exe: &str) -> Option<String> {
-    let mut out = xml.to_string();
-    for (k, v) in AJUSTES_TAREA {
-        let (abre, cierra) = (format!("<{k}>"), format!("</{k}>"));
-        if let Some(p) = out.find(&abre) {
-            let q = out[p..].find(&cierra)? + p;
-            out.replace_range(p + abre.len()..q, v);
-        } else {
-            let i = out.find("<Settings>")? + "<Settings>".len();
-            out.insert_str(i, &format!("{abre}{v}{cierra}"));
-        }
-    }
-    let p = out.find("<Command>")? + "<Command>".len();
-    let q = out[p..].find("</Command>")? + p;
-    out.replace_range(p..q, &escapar_xml(&format!("\"{exe}\"")));
-    // se vuelve a escribir en UTF-16, diga lo que diga la cabecera
-    if let Some(i) = out.find("encoding=\"") {
-        let j = out[i + 10..].find('"')? + i + 10;
-        out.replace_range(i + 10..j, "UTF-16");
-    }
-    Some(out)
+/// El XML ENTERO de la tarea del aviso: de lunes a viernes a 'hora', con
+/// 'exe' --recordatorio, en la sesion del usuario, y con lo que schtasks
+/// /create no deja poner: que salga tambien con el portatil sin enchufar y,
+/// si a esa hora el equipo estaba apagado, en cuanto se encienda. Se hace
+/// entero (no se relee el de schtasks /query /xml: sale en la pagina de
+/// codigos de la consola y una tilde en el perfil o el usuario lo rompia).
+fn xml_tarea(hora: &str, exe: &str, desde: NaiveDate) -> String {
+    let dias: String = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].iter().map(|d| format!("<{d} />")).collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+         <RegistrationInfo><Description>FichaCSIRC: aviso diario de fichaje</Description></RegistrationInfo>\r\n\
+         <Triggers><CalendarTrigger><StartBoundary>{desde}T{hora}:00</StartBoundary><Enabled>true</Enabled>\
+         <ScheduleByWeek><DaysOfWeek>{dias}</DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>\
+         </CalendarTrigger></Triggers>\r\n\
+         <Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n\
+         <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
+         <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\
+         <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>\
+         <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\
+         <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>\
+         <AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden>\
+         <RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT72H</ExecutionTimeLimit>\
+         <Priority>7</Priority></Settings>\r\n\
+         <Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>--recordatorio</Arguments></Exec></Actions>\r\n\
+         </Task>\r\n",
+        escapar_xml(&format!("\"{exe}\""))
+    )
 }
 
-/// Pone AJUSTES_TAREA a la tarea del aviso (ya creada): se lee su XML, se
-/// cambian esos ajustes y se registra otra vez con el. Si algo falla, la
-/// tarea se queda como estaba.
-fn ajustar_tarea() -> bool {
-    let Ok(o) = ejecutar("schtasks", &["/query", "/tn", modo::tarea_recordatorio(), "/xml"]) else { return false };
-    if !o.status.success() {
-        return false;
-    }
-    let Some(xml) = decodificar_fiable(&o.stdout).and_then(|x| con_ajustes(&x, &exe())) else { return false };
+/// Vuelve a registrar la tarea del aviso (ya creada con schtasks /create /tr)
+/// con su XML entero (xml_tarea), en UTF-16. Si algo falla, la tarea se queda
+/// como estaba.
+fn ajustar_tarea(hora: &str) -> bool {
+    let xml = xml_tarea(hora, &exe(), Local::now().date_naive());
     let ruta = std::env::temp_dir().join(format!("FichaCSIRC-aviso-{}.xml", std::process::id()));
     let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
     if std::fs::write(&ruta, bytes).is_err() {
@@ -298,14 +297,31 @@ pub fn recordatorio_ofrecido() -> Value {
     json!({"ok": true})
 }
 
-/// A que ejecutable apunta la tarea y si ya lleva AJUSTES_TAREA (para
-/// reparar_recordatorio).
-fn anotar_recordatorio(ajustada: bool) {
+/// Veces seguidas que reparar_recordatorio intenta ajustar la tarea: si
+/// schtasks no la acepta, no se repite en cada arranque para siempre.
+const MAX_INTENTOS_AJUSTE: u64 = 3;
+
+/// A que ejecutable apunta la tarea, si ya lleva los ajustes de xml_tarea y
+/// cuantas veces seguidas no se ha podido (para reparar_recordatorio).
+fn anotar_recordatorio(ajustada: bool, fallos: u64) {
     let mut m = Map::new();
     m.insert("recordatorio_ejecutable".into(), json!(exe()));
     m.insert("recordatorio_ajustado".into(), json!(ajustada));
+    m.insert("recordatorio_fallos_ajuste".into(), json!(if ajustada { 0 } else { fallos }));
     m.insert("aviso_diario_ofrecido".into(), json!(true));
     let _ = config::guardar_valores(m);
+}
+
+/// Si reparar_recordatorio no tiene nada que hacer: la tarea apunta a 'este'
+/// y ya esta ajustada (o se ha intentado bastantes veces).
+fn recordatorio_al_dia(c: &Cfg, este: &str) -> bool {
+    c.texto("recordatorio_ejecutable") == este
+        && (c.get("recordatorio_ajustado").and_then(Value::as_bool) == Some(true)
+            || fallos_ajuste(c) >= MAX_INTENTOS_AJUSTE)
+}
+
+fn fallos_ajuste(c: &Cfg) -> u64 {
+    c.get("recordatorio_fallos_ajuste").and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// Si la tarea del aviso apunta a un ejecutable que ya no es este (la 3.x al
@@ -318,16 +334,17 @@ pub fn reparar_recordatorio() -> bool {
         return false;
     }
     let este = exe();
-    let ajustada = |c: &Cfg| c.get("recordatorio_ajustado").and_then(Value::as_bool) == Some(true);
-    if config::leer().is_ok_and(|c| c.texto("recordatorio_ejecutable") == este && ajustada(&c)) {
+    if config::leer().is_ok_and(|c| recordatorio_al_dia(&c, &este)) {
         return false;
     }
     let Some((hora, apunta_a)) = programado() else { return false };
     if misma_ruta(&apunta_a, &este) {
         // ya apuntaba aqui: solo anotarlo y, si es de antes, ponerle los
         // ajustes (bateria, equipo apagado a esa hora)
-        let ya = config::leer().is_ok_and(|c| ajustada(&c));
-        anotar_recordatorio(ya || ajustar_tarea());
+        let cfg = config::leer().ok();
+        let ya = cfg.as_ref().is_some_and(|c| c.get("recordatorio_ajustado").and_then(Value::as_bool) == Some(true));
+        let fallos = cfg.as_ref().map(fallos_ajuste).unwrap_or(0);
+        anotar_recordatorio(ya || ajustar_tarea(&hora), fallos + 1);
         return false;
     }
     recordatorio_activar(&hora).get("ok").is_some()
@@ -355,7 +372,7 @@ pub fn recordatorio_activar(hora: &str) -> Value {
         // se queda a esa hora hasta que se cambie o se quite: la tarea no
         // caduca, y si el ejecutable cambia de sitio se reprograma igual
         Ok(o) if o.status.success() => {
-            anotar_recordatorio(ajustar_tarea());
+            anotar_recordatorio(ajustar_tarea(hora), 1);
             json!({"ok": true, "hora": hora})
         }
         Ok(o) => json!({"error": String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_string()}),
@@ -876,28 +893,37 @@ mod tests {
 
     #[test]
     fn la_tarea_sale_con_bateria_y_si_se_perdio_la_hora() {
-        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Settings><DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>\
-                   <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd></IdleSettings>\
-                   </Settings><Actions><Exec><Command>\"C:\\Viejo\\FichaCSIRC.exe\"</Command><Arguments>--recordatorio</Arguments></Exec></Actions></Task>";
-        let r = con_ajustes(xml, r"C:\Programas\Ficha & CSIRC\FichaCSIRC.exe").unwrap();
-        assert!(r.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
-        assert!(r.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
-        assert!(r.contains("<Settings><StartWhenAvailable>true</StartWhenAvailable>"));
-        assert!(r.contains("<StopOnIdleEnd>true</StopOnIdleEnd>")); // lo demas, igual
-        assert!(r.contains("<Arguments>--recordatorio</Arguments>"));
-        assert_eq!(programado_de(&format!("<StartBoundary>2026-11-18T14:00:00</StartBoundary>{r}")).unwrap().1,
-                   r"C:\Programas\Ficha & CSIRC\FichaCSIRC.exe");
-        // ya puesto: no se repite
-        let otra = con_ajustes(&r, r"C:\x.exe").unwrap();
-        assert_eq!(otra.matches("<StartWhenAvailable>").count(), 1);
-        // otra codificacion en la cabecera: se escribe en UTF-16
-        assert!(con_ajustes(&xml.replace("UTF-16", "windows-1252"), "x").unwrap().contains("encoding=\"UTF-16\""));
-        assert_eq!(con_ajustes("<Task></Task>", "x"), None);
-        // solo se vuelve a registrar con un XML que se ha leido bien
-        assert!(decodificar_fiable(b"<Task>ascii</Task>").is_some());
-        assert!(decodificar_fiable("<Task>Jos\u{e9}</Task>".as_bytes()).is_none());
-        let u16le: Vec<u8> = [0xff, 0xfe].into_iter().chain("<Task>Jos\u{e9}</Task>".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-        assert_eq!(decodificar_fiable(&u16le).unwrap(), "<Task>Jos\u{e9}</Task>");
+        // un perfil con tilde y un & en la ruta: el XML se hace entero, sin releer el de schtasks
+        let exe = "C:\\Users\\Jos\u{e9}\\Ficha & CSIRC\\FichaCSIRC.exe";
+        let r = xml_tarea("14:00", exe, NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
+        assert!(r.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"));
+        for ajuste in ["<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+                       "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", "<StartWhenAvailable>true</StartWhenAvailable>",
+                       "<LogonType>InteractiveToken</LogonType>", "<Arguments>--recordatorio</Arguments>",
+                       "<DaysOfWeek><Monday /><Tuesday /><Wednesday /><Thursday /><Friday /></DaysOfWeek>"] {
+            assert!(r.contains(ajuste), "{ajuste}");
+        }
+        assert!(!r.contains("Saturday") && !r.contains("<UserId>"));
+        // se lee igual que el de schtasks: misma hora y mismo ejecutable
+        assert_eq!(programado_de(&r).unwrap(), ("14:00".to_string(), exe.to_string()));
+        // con la tilde intacta tambien tras pasar por UTF-16 (como se escribe)
+        let u16le: Vec<u8> = [0xff, 0xfe].into_iter().chain(r.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(programado_de(&decodificar(&u16le)).unwrap().1, exe);
+    }
+
+    #[test]
+    fn si_no_se_puede_ajustar_la_tarea_no_se_reintenta_siempre() {
+        let cfg = |v: Value| Cfg(v.as_object().unwrap().clone());
+        let este = r"C:\App\FichaCSIRC.exe";
+        assert!(recordatorio_al_dia(&cfg(json!({"recordatorio_ejecutable": este, "recordatorio_ajustado": true})), este));
+        assert!(!recordatorio_al_dia(&cfg(json!({"recordatorio_ejecutable": este, "recordatorio_ajustado": false})), este));
+        assert!(!recordatorio_al_dia(&cfg(json!({"recordatorio_ejecutable": este, "recordatorio_ajustado": false,
+                                                 "recordatorio_fallos_ajuste": 2})), este));
+        assert!(recordatorio_al_dia(&cfg(json!({"recordatorio_ejecutable": este, "recordatorio_ajustado": false,
+                                                "recordatorio_fallos_ajuste": MAX_INTENTOS_AJUSTE})), este));
+        // otro ejecutable: se repara siempre, aunque se hayan agotado los intentos
+        assert!(!recordatorio_al_dia(&cfg(json!({"recordatorio_ejecutable": r"C:\Viejo\x.exe", "recordatorio_ajustado": true,
+                                                 "recordatorio_fallos_ajuste": 9})), este));
     }
 
     #[test]
@@ -914,6 +940,18 @@ mod tests {
         assert!(!es_instalador_de_la_app(&format!("{base}/releases/download/v4.0.1/otro.exe")));
         assert!(!es_instalador_de_la_app(&format!("https://objects.example/{}", modo::INSTALADOR_WINDOWS)));
         assert!(!es_instalador_de_la_app(&format!("{base}/releases/download/../../../x/{}", modo::INSTALADOR_WINDOWS)));
+        // tampoco escrito %2e%2e, con '\' o con otro puerto o usuario
+        for malo in [format!("{base}/releases/download/%2e%2e/%2e%2e/%2e%2e/otro/repo/releases/download/x/{}", modo::INSTALADOR_WINDOWS),
+                     format!("{base}/releases/download/%2E%2E/%2e./%2e%2e/otro/repo/releases/download/x/{}", modo::INSTALADOR_WINDOWS),
+                     format!("{base}/releases/download/..\\..\\..\\otro\\repo\\releases\\download\\x\\{}", modo::INSTALADOR_WINDOWS),
+                     format!("{base}/releases/download/v4%2F..%2Fx/{}", modo::INSTALADOR_WINDOWS),
+                     format!("https://github.com:444/{GITHUB_REPO}/releases/download/v4.0.1/{}", modo::INSTALADOR_WINDOWS),
+                     format!("https://x@github.com/{GITHUB_REPO}/releases/download/v4.0.1/{}", modo::INSTALADOR_WINDOWS)] {
+            assert!(!es_instalador_de_la_app(&malo), "{malo}");
+        }
+        assert!(!es_pagina_de_la_app(&format!("{base}/releases/%2e%2e/%2e%2e/%2e%2e/otro/repo/releases")));
+        assert!(!es_pagina_de_la_app("https://github.com.malo.example/enriquegrx/UGR-FichaCSIRC/releases"));
+        assert!(es_pagina_de_la_app(&format!("{base}/releases/latest")));
         // al actualizar desde la app no se desinstala antes (se perderia el inicio con Windows)
         assert_eq!(ARGS_INSTALADOR, ["/UPDATE"]);
     }

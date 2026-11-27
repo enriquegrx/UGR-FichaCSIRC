@@ -37,7 +37,7 @@ import time
 
 MAX_RECIENTES = 10
 DIAS_DIARIAS = 7
-NOMBRE = re.compile(r"^config-(\d{8})-(\d{6})(?:-\d+)?\.json$")
+NOMBRE = re.compile(r"^config-(\d{8})-(\d{6})(?:-(\d+))?\.json$")
 
 # Cambian a cada rato y no merecen copia (ni se restauran: son de la sesion).
 VOLATILES = {
@@ -112,11 +112,11 @@ def quizas_copiar(ruta_config, cfg, ahora=None):
     if indice.get("ultima_huella") == huella:
         return None
     ahora = ahora or dt.datetime.now()
-    nombre = f"config-{ahora:%Y%m%d-%H%M%S}.json"
-    n = 1
-    while os.path.exists(os.path.join(dirc, nombre)):     # dos en el mismo segundo
-        nombre = f"config-{ahora:%Y%m%d-%H%M%S}-{n}.json"
-        n += 1
+    base = f"config-{ahora:%Y%m%d-%H%M%S}"
+    # en el mismo segundo, el numero siguiente al MAYOR que haya (no el primer
+    # hueco: tras purgar, la nueva quedaria por detras de las viejas). Como la 4.x
+    mismas = [_sufijo(n) for n in _nombres(dirc) if n.startswith(base)]
+    nombre = f"{base}-{max(mismas) + 1}.json" if mismas else f"{base}.json"
     _escribir(os.path.join(dirc, nombre), cfg)
     _escribir(os.path.join(dirc, "indice.json"),
               {**indice, "ultima_huella": huella, "ultima": nombre})
@@ -129,13 +129,27 @@ def _fecha(nombre):
     return dt.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S") if m else None
 
 
+def _sufijo(nombre):
+    """El numero de 'config-AAAAMMDD-HHMMSS-n.json' (0 sin numero)."""
+    m = NOMBRE.match(nombre)
+    return int(m.group(3)) if m and m.group(3) else 0
+
+
+def _nombres(dirc):
+    """Las copias, de la mas nueva a la mas vieja; las del mismo segundo, por
+    su numero (config-X-10 es posterior a config-X-9, y config-X-1 a config-X).
+    Lanza OSError si no hay carpeta."""
+    nombres = [n for n in os.listdir(dirc) if NOMBRE.match(n)]
+    return sorted(nombres, key=lambda n: (_fecha(n), _sufijo(n)), reverse=True)
+
+
 def purgar(ruta_config, ahora=None):
     """Deja las MAX_RECIENTES ultimas y la mas reciente de cada uno de los
     ultimos DIAS_DIARIAS dias."""
     ahora = ahora or dt.datetime.now()
     dirc = carpeta(ruta_config)
     try:
-        nombres = sorted((n for n in os.listdir(dirc) if NOMBRE.match(n)), reverse=True)
+        nombres = _nombres(dirc)
     except OSError:
         return
     quedan = set(nombres[:MAX_RECIENTES])
@@ -176,7 +190,7 @@ def listar(ruta_config):
     """Las copias, de la mas nueva a la mas vieja: {id, fecha, resumen}."""
     dirc = carpeta(ruta_config)
     try:
-        nombres = sorted((n for n in os.listdir(dirc) if NOMBRE.match(n)), reverse=True)
+        nombres = _nombres(dirc)
     except OSError:
         return []
     out = []
@@ -215,7 +229,7 @@ def ultima_completa(ruta_config):
     dirc = carpeta(ruta_config)
     desde = _indice(dirc).get("de_cero_desde") or ""
     try:
-        nombres = sorted((n for n in os.listdir(dirc) if NOMBRE.match(n)), reverse=True)
+        nombres = _nombres(dirc)
     except OSError:
         return None
     for n in nombres:
