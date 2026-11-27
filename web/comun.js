@@ -38,11 +38,24 @@ function estado(texto) {
 // una abierta (dos fallos a la vez de llamar()), espera su turno en vez de
 // pisarla, que dejaria la primera sin contestar para siempre.
 let colaModal = Promise.resolve();
+let modalTanda = 0;                  // sube al bloquear: lo que estaba en cola ya no sale
+let cerrarModal = null;              // la pregunta a la vista (para cancelarla)
 function preguntar(titulo, texto, opciones = {}) {
-  const turno = colaModal.then(() => mostrarPregunta(titulo, texto, opciones));
+  const tanda = modalTanda;
+  const turno = colaModal.then(() => (tanda === modalTanda ? mostrarPregunta(titulo, texto, opciones) : false));
   colaModal = turno.catch(() => {});
   return turno;
 }
+// Al bloquear (inactividad, Ctrl+L): la pregunta abierta y las que esperan
+// turno se dan por contestadas con «No». Si no, saldrian sobre la pantalla del
+// PIN, a la vista (con nombres de tareas) y se podrian pulsar.
+function cancelarPreguntas() {
+  modalTanda++;
+  cerrarModal?.(false);
+}
+// El campo al que la pregunta devuelve el foco al cerrarse: las listas que se
+// abren al entrar en un campo (Tarea, Comentario) no se abren por eso.
+let focoDevuelto = null;
 function mostrarPregunta(titulo, texto, { soloAceptar = false, si = "Sí", no = "No" } = {}) {
   const antes = document.activeElement;    // el foco vuelve donde estaba al cerrar
   return new Promise((resolver) => {
@@ -54,12 +67,17 @@ function mostrarPregunta(titulo, texto, { soloAceptar = false, si = "Sí", no = 
     $("modal").hidden = false;
     $("modal-si").focus();
     const cerrar = (valor) => {
+      cerrarModal = null;
       $("modal").hidden = true;
       $("modal-si").onclick = $("modal-no").onclick = null;
       document.removeEventListener("keydown", teclas, true);
-      if (antes?.isConnected && antes !== document.body) antes.focus?.();
+      if (antes?.isConnected && antes !== document.body) {
+        focoDevuelto = antes;
+        try { antes.focus?.(); } finally { focoDevuelto = null; }
+      }
       resolver(valor);
     };
+    cerrarModal = cerrar;
     const teclas = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cerrar(false); }
     };

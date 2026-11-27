@@ -742,8 +742,18 @@
         await cargarSemana();
         ok(await hasta(() => pedidos >= 1, 4000), "tras recargar los datos el aviso de cierre de mes no se pone al día");
       } finally { api_.mes_pendiente = mes; }
-      a.querySelector(".cerrar-aviso").click();
-      ok(a.hidden, "la X no lo cierra");
+      // la X mientras se pone al dia (la respuesta ya en camino): no vuelve a salir
+      let soltar = null;
+      api_.mes_pendiente = async (...x) => { const r = await mes(...x); await new Promise((s) => { soltar = s; }); return r; };
+      try {
+        refrescarAvisos(0);                    // (y quita el que quedara pendiente)
+        ok(await hasta(() => soltar), "el aviso a la vista no se pone al día");
+        a.querySelector(".cerrar-aviso").click();
+        ok(a.hidden, "la X no lo cierra");
+        soltar();
+        await espera(100);
+        ok(a.hidden, "cerrado mientras se ponía al día, vuelve a salir");
+      } finally { api_.mes_pendiente = mes; soltar?.(); }
       await avisarCierreMes();
       ok(a.hidden, "vuelve a salir tras cerrarlo");
     });
@@ -837,6 +847,68 @@
       $("modal-no").click();
       await Promise.all([p1, p2]);
       ok(JSON.stringify(r) === JSON.stringify([["1", true], ["2", false]]) && $("modal").hidden, `respuestas: ${JSON.stringify(r)}`);
+    });
+    await prueba("al bloquear, la pregunta abierta y las que esperan turno no quedan sobre la pantalla del PIN", async () => {
+      const a = api(), bloquear = a.pin_bloquear, estadoPin = a.pin_estado, comprobarPin = a.pin_comprobar;
+      a.pin_bloquear = async () => ({ bloqueada: true });
+      a.pin_estado = async () => ({ activo: true, desbloqueada: false, tema: "sistema" });
+      a.pin_comprobar = async () => ({ ok: true });
+      let bloqueo = null;
+      try {
+        const r = [];
+        const p1 = preguntar("Confirmar", "¿Seguro que quieres eliminar estos 5 apuntes?").then((v) => r.push(v));
+        const p2 = avisar("Algo ha fallado", "en cola").then((v) => r.push(v));
+        ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
+        bloqueo = bloquearAhora();
+        ok(await hasta(() => document.querySelector(".bloqueo")), "no sale la pantalla del PIN");
+        await Promise.all([p1, p2]);
+        ok($("modal").hidden && JSON.stringify(r) === "[false,false]",
+           `con el PIN a la vista: pregunta oculta=${$("modal").hidden}, respuestas ${JSON.stringify(r)}`);
+        // la que se hace desde la propia pantalla del PIN (He olvidado el PIN) si sale
+        const p3 = preguntar("He olvidado el PIN", "¿Borrar la configuración?");
+        ok(await hasta(() => !$("modal").hidden && $("modal-titulo").textContent === "He olvidado el PIN"),
+           "tras bloquear, la pregunta de la pantalla del PIN no sale");
+        $("modal-no").click();
+        ok((await p3) === false, "la pregunta de la pantalla del PIN no se contesta");
+        const capa = document.querySelector(".bloqueo");
+        capa.querySelector(".pin-campo").value = "1234";
+        capa.querySelector("form").requestSubmit();
+        await bloqueo;
+        ok(!document.querySelector(".bloqueo"), "no se desbloquea");
+      } finally {
+        a.pin_bloquear = bloquear; a.pin_estado = estadoPin; a.pin_comprobar = comprobarPin;
+        if (!$("modal").hidden) $("modal-no").click();
+        document.querySelector(".bloqueo")?.remove();
+        vigilarInactividad();
+      }
+    });
+    await prueba("al cerrar una pregunta el foco vuelve al campo, sin abrir su lista", async () => {
+      const com = $("comentario"), caja = $("lista-comentarios"), wp = resolverTarea();
+      const a = api(), comentarios = a.comentarios_tareas, valor = com.value, auto = st.comAuto;
+      ok(wp != null, "sin tarea elegida en el formulario");
+      a.comentarios_tareas = () => Promise.resolve({ por_tarea: { [wp]: ["Revisión de copias", "Certificados"] } });
+      comTareas.mapa = null;
+      // sin ventana, focus() no avisa: el campo avisa a mano, como con ventana
+      com.focus = function () { HTMLElement.prototype.focus.call(this); this.dispatchEvent(new FocusEvent("focus")); };
+      try {
+        com.value = ""; st.comAuto = "";
+        com.focus();
+        ok(await hasta(() => !caja.hidden), "al entrar en Comentario no abre su lista: la prueba no vale");
+        listaCom.cerrar();                     // lo que hace anadir() antes de preguntar
+        ok(document.activeElement === com, "el foco no está en Comentario: la prueba no vale");
+        const p = preguntar("Confirmar", "¿Añadir 7h a 3 días?");
+        ok(await hasta(() => !$("modal").hidden), "no sale la pregunta");
+        $("modal-si").click();
+        await p;
+        ok(document.activeElement === com, "el foco no vuelve a Comentario");
+        await espera(200);
+        ok(caja.hidden, "al volver de la pregunta se abre otra vez la lista de comentarios");
+      } finally {
+        delete com.focus;
+        a.comentarios_tareas = comentarios; comTareas.mapa = null;
+        com.value = valor; st.comAuto = auto;
+        listaCom.cerrar(); com.blur();
+      }
     });
     await prueba("tamaño de letra y tema", async () => {
       teclado("+", { ctrlKey: true });
@@ -1944,6 +2016,30 @@
         a.por_completar = pend; a.bandeja_pendientes = bandeja;
       }
     });
+    await prueba("una marca local mientras llega la semana (VPN lenta) no deja la semana con los datos viejos", async () => {
+      await aLaSemanaDeHoy();
+      const a = api(), semana = a.semana, repintar = a.repintar, pv = pintarVista;
+      let soltar = null;
+      const pintadas = [];
+      a.semana = async (...x) => { const r = await semana(...x); await new Promise((s) => { soltar = s; }); return { ...r, _de: "red" }; };
+      a.repintar = async (...x) => ({ ...(await repintar(...x)), _de: "cache" });
+      pintarVista = (d, ...x) => { pintadas.push(d._de); return pv(d, ...x); };
+      try {
+        const carga = cargarSemana();               // F5, o la recarga tras añadir un apunte
+        ok(await hasta(() => soltar), "la semana no se pide");
+        await repintarLocal();                      // se marca guardia entretanto: se ve ya
+        ok(pintadas.join() === "cache", `la marca no se pinta mientras llega la semana: ${pintadas.join()}`);
+        soltar();
+        await carga;
+        ok(pintadas.includes("red"), `la semana que llega de la red se descarta: ${pintadas.join()}`);
+        // y despues, otra vez desde la cache (ya con lo de la red y la marca)
+        ok(await hasta(() => pintadas.join() === "cache,red,cache"), `pintadas: ${pintadas.join()}`);
+      } finally {
+        a.semana = semana; a.repintar = repintar; pintarVista = pv;
+        soltar?.();
+        await espera(300);
+      }
+    });
     await prueba("Permisos sin conexión: no da «0:00 imputadas» por bueno y dice que enseña la última lectura", async () => {
       const a = api(), permisos = a.permisos, leer = a.actualizar_usadas_pt;
       a.actualizar_usadas_pt = () => Promise.reject(new Error("No se pudo conectar con ProyectosTIC"));
@@ -2312,34 +2408,96 @@
     });
     await prueba("«+» de dos habituales seguidas: cada una con su tarea, sus horas y su actividad", async () => {
       const a = api(), actividades = a.actividades;
-      const antes = { lunes: st.lunes, marcados: st.marcados, tarea: $("tarea").value };
+      const antes = { lunes: st.lunes, marcados: st.marcados, tarea: $("tarea").value, horas: $("horas").value, horasAuto: st.horasAuto };
       const filas = st.habituales?.filas || [];
-      const f1 = filas.find((f) => f.actividad), f2 = filas.find((f) => f1 && Number(f.wp_id) !== Number(f1.wp_id) && f.tipico !== f1.tipico);
+      const f1 = filas.find((f) => f.actividad);
+      const distinta = (f) => f1 && Number(f.wp_id) !== Number(f1.wp_id) && f.tipico !== f1.tipico;
+      const f2 = filas.find((f) => distinta(f) && f.actividad && f.actividad !== f1.actividad) || filas.find(distinta);
       const D = sumarDias(st.hoyLunes, 70);           // una semana vacia, lejos de las demas pruebas
       let creados = [];
+      // las actividades de f1 no llegan hasta soltarlas (ProyectosTIC por VPN)
+      let soltarF1 = null;
+      const lentaF1 = () => {
+        const listo = new Promise((s) => { soltarF1 = s; });
+        a.actividades = (id) => (Number(id) === Number(f1.wp_id) ? listo.then(() => actividades(id)) : actividades(id));
+      };
       try {
         ok(f1 && f2, "hacen falta dos habituales de tareas y horas distintas");
         st.lunes = D; await cargarSemana();
         st.marcados = new Set([D]); pintarMarcados();
-        // la primera tarda en contestar (ProyectosTIC por VPN): la segunda se pulsa entretanto
-        a.actividades = (id) => new Promise((r) => setTimeout(() => r(actividades(id)), Number(id) === Number(f1.wp_id) ? 400 : 0));
-        await Promise.all([usarHabitual(f1, true), usarHabitual(f2, true)]);
+        // la primera tarda en contestar: la segunda se pulsa entretanto y acaba antes
+        lentaF1();
+        const p1 = usarHabitual(f1, true);
+        await usarHabitual(f2, true);
+        soltarF1();
+        await p1;
         await cargarSemana();
         creados = st.dias.find((d) => d.iso === D).apuntes;
-        ok(creados.length >= 1, "no se añadió nada");
+        ok(creados.length === 2, `se añadieron ${creados.length} apuntes y no los dos`);
         for (const ap of creados) {
           const f = [f1, f2].find((x) => String(x.wp_id) === String(ap.wp_id));
           ok(f && ap.horas === f.tipico && (!f.actividad || ap.actividad === f.actividad),
              `se registró ${ap.wp_id} con ${ap.horas}h y «${ap.actividad}»: no son las suyas`);
         }
         ok($("tarea").value === antes.tarea, "el «+» de una habitual cambia el formulario");
+
+        // si llega con otro apunte en marcha, no se pierde sin decirlo
+        lentaF1();
+        const p2 = usarHabitual(f1, true);
+        await espera(50);
+        st.ocupado = true;
+        soltarF1();
+        ok(await hasta(() => !$("modal").hidden && /otro apunte en marcha/.test($("modal-texto").textContent)),
+           "el «+» que llega con otro apunte en marcha se pierde sin avisar");
+        st.ocupado = false;
+        $("modal-si").click();
+        await p2;
+        await cargarSemana();
+        ok(st.dias.find((d) => d.iso === D).apuntes.length === 2, "con otro apunte en marcha, se añadió igual");
+
+        // sin «+» (rellenar el formulario), con la primera lenta: queda la ultima elegida
+        lentaF1();
+        const q1 = usarHabitual(f1);
+        ok(await hasta(() => resolverTarea() === Number(f1.wp_id)), "el formulario no se rellena con la primera");
+        await usarHabitual(f2);
+        soltarF1();
+        await q1;
+        ok(resolverTarea() === Number(f2.wp_id), `el formulario queda con la tarea ${resolverTarea()} y no con la última elegida`);
+        ok(!f2.actividad || $("actividad").value === f2.actividad, `la actividad queda «${$("actividad").value}» y no la de la última elegida`);
+        ok($("horas").value === fmtHoras(f2.tipico), `las horas quedan «${$("horas").value}» y no las de la última elegida`);
       } finally {
         a.actividades = actividades;
+        st.ocupado = false;
+        if (!$("modal").hidden) $("modal-si").click();
         if (creados.length) await a.eliminar(creados.map((ap) => ({ fecha: D, id: ap.id, destino: "op" })));
         st.lunes = antes.lunes; st.marcados = antes.marcados;
         await cargarSemana();
         pintarMarcados();
+        $("tarea").value = antes.tarea; await elegirTarea();
+        $("horas").value = antes.horas; st.horasAuto = antes.horasAuto;
         ocultarAviso();
+      }
+    });
+    await prueba("«+» de una favorita en un día de guardia: el comentario de guardia, como el «+» de una habitual", async () => {
+      const a = api(), anadirApi = a.anadir, comprobar = a.comprobar, marcados = st.marcados;
+      const t = st.favLista[0];
+      const d = st.dias.find((x) => x.estado !== "error" && (x.falta || 0) > 0.001);
+      let usado = null;
+      a.comprobar = () => Promise.resolve({ avisos: [] });
+      a.anadir = (_dias, _wp, _h, comentario) => { usado = comentario; return Promise.resolve({ creados: 0, saltados: 0, errores: 0, ultimo: "" }); };
+      try {
+        ok(t && d && st.ini.comentario_guardia, "hacen falta una favorita, un día con horas por poner y el comentario de guardia");
+        d.guardia = true;
+        st.marcados = new Set([d.iso]);
+        await anadirFavorita(t);
+        ok(usado === st.ini.comentario_guardia, `el «+» de la favorita propone «${usado}» y no el de guardia`);
+      } finally {
+        a.anadir = anadirApi; a.comprobar = comprobar;
+        if (!$("modal").hidden) $("modal-si").click();
+        st.marcados = marcados;
+        await cargarSemana();                   // (y d.guardia vuelve a ser la de verdad)
+        pintarMarcados();
+        estado("");
       }
     });
     await prueba("bloqueo por inactividad: «Nunca» lo apaga de verdad", async () => {

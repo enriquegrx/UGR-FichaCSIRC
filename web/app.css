@@ -141,6 +141,9 @@ main {
      ventana: con el zoom de la app (Ctrl +) la ventana no cambia, pero el
      sitio para la barra si */
   container-type: inline-size;
+  /* el hueco de la barra de desplazamiento, siempre guardado: el ancho que
+     mide @container no cambia al aparecer (muchas favoritas) */
+  scrollbar-gutter: stable;
   /* el foco por teclado no se queda debajo de la barra fija (su alto lo mide
      app.js en --alto-barra) */
   scroll-padding-top: calc(var(--alto-barra, 0px) + 8px);
@@ -232,15 +235,18 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--prima
 /* Poco sitio (un portatil de 1366 con Windows al 125 %, o el texto ampliado
    con Ctrl +): los botones de la derecha se quedan en su icono. El rotulo
    sigue ahi para el lector de pantalla, y el globo de ayuda lo dice al pasar
-   el raton. Se mide el ancho de main (1180 px de ventana, menos su relleno). */
-@container (max-width: 1156px) {
+   el raton. Se mide el ancho util de main: sin su relleno (12 px por lado, 8
+   con poco alto) ni el hueco de su barra de desplazamiento (17 px en
+   Windows), que se guarda siempre. 1180 px de ventana - 24 - 17 = 1139. */
+@container (max-width: 1139px) {
   .barra-semana { gap: 8px; }
   .barra-semana .rot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #b-aviso.apagado .ico { margin-right: 0; }
 }
 /* Y con menos aun (la ventana en su minimo), el titulo baja a su propia linea,
-   en un solo renglon: la barra fija no se lleva mas alto del que hace falta. */
-@container (max-width: 916px) {
+   en un solo renglon: la barra fija no se lleva mas alto del que hace falta.
+   (940 px de ventana, con la misma cuenta: 940 - 24 - 17 = 899.) */
+@container (max-width: 899px) {
   .barra-semana { flex-wrap: wrap; row-gap: 4px; }
   .titulo-semana { order: 9; flex-basis: 100%; flex-wrap: nowrap; overflow: hidden; }
   .titulo-semana strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -917,7 +923,7 @@ body:has(#globo-aviso) .aviso-semana, body:has(#globo-aviso) .aviso-conexion { p
 .globo-botones { justify-content: flex-end; margin-top: 10px; }
 /* con la barra en dos lineas el boton esta en la primera: el globo cuelga del
    borde de abajo de la barra, para no tapar el titulo de la semana */
-@container (max-width: 916px) {
+@container (max-width: 899px) {
   .ancla-aviso { position: static; }
   .globo-aviso { right: 12px; }
   .globo-aviso::before { display: none; }

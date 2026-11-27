@@ -102,6 +102,7 @@ async function bloquearAhora() {
   const r = await llamar("pin_bloquear").catch(() => ({}));
   if (!r.bloqueada) return;
   cerrarMenu();
+  cancelarPreguntas();                     // la que estuviera abierta no queda sobre el PIN
   if (await desbloquear()) { cambioDeDia({ recargar: false }); await cargarSemana(); vigilarInactividad(); }
   else location.href = "configurar.html";
 }
@@ -126,10 +127,13 @@ async function salirDeLaApp() {
 
 // ---------------------------------------------------------------- semana anterior incompleta
 
-async function avisarSemanaAnterior() {
+// soloSiVisible (al ponerlo al dia): si se ha cerrado mientras llegaba la
+// respuesta, se queda cerrado.
+async function avisarSemanaAnterior({ soloSiVisible = false } = {}) {
   let r;
   try { r = await api().semana_anterior_pendiente(); } catch (_e) { return; }
   const a = $("aviso-semana");
+  if (soloSiVisible && a.hidden) return;
   if (!r) { a.hidden = true; return; }
   a.replaceChildren(
     el("span", { class: "aviso-semana-texto", text: r.texto }),
@@ -176,10 +180,11 @@ function pintarAvisoConexion(datos) {
 
 // Ultimos dias del mes (y primeros del siguiente): los dias del mes que
 // quedan con huecos, cada uno con su enlace. La X lo calla hasta manana.
-async function avisarCierreMes() {
+async function avisarCierreMes({ soloSiVisible = false } = {}) {
   let r;
   try { r = await api().mes_pendiente(); } catch (_e) { return; }
   const a = $("aviso-mes");
+  if (soloSiVisible && a.hidden) return;   // cerrado mientras llegaba (como el de la semana)
   if (!r) { a.hidden = true; return; }
   const ir = (iso) => {
     if (st.vista !== "semana") { st.vista = "semana"; pintarSelectorVista(); llamar("guardar_vista", "semana").catch(() => {}); }
@@ -673,12 +678,26 @@ function trasCerrarDialogos() {
 
 // Recarga la vista actual (semana o mes) desde ProyectosTic.
 let cargaSeq = 0;
+let cargaEnCurso = false;      // la ultima carga pedida aun no ha llegado
+let cargasHechas = 0;          // sube al llegar una carga: un repintado pedido antes ya no vale
+let repintarTrasCarga = false; // una marca local mientras llegaba la carga: se repinta al llegar
 async function cargarSemana({ marcarHoy = false, marcar = null } = {}) {
   estado(st.vista === "mes" ? "Cargando mes…" : "Cargando semana…");
   $("conn").className = "conn";
   const mia = ++cargaSeq;
-  const datos = st.vista === "mes" ? await llamar("mes", st.mesSel.anio, st.mesSel.mes)
-                                   : await llamar("semana", st.lunes);
+  cargaEnCurso = true;
+  let datos;
+  try {
+    datos = st.vista === "mes" ? await llamar("mes", st.mesSel.anio, st.mesSel.mes)
+                               : await llamar("semana", st.lunes);
+  } finally {
+    if (mia === cargaSeq) {
+      cargaEnCurso = false;
+      cargasHechas++;
+      // la marca se pinto con la cache de antes: ahora, con la buena
+      if (repintarTrasCarga) { repintarTrasCarga = false; setTimeout(() => repintarLocal(), 0); }
+    }
+  }
   // se ha pedido otra despues (dos flechas seguidas, «Hoy» tras cambiar de dia):
   // esta ya no es la que se quiere ver
   if (mia !== cargaSeq) return;
@@ -696,19 +715,22 @@ let avisosT = null;
 function refrescarAvisos(retraso = 1500) {
   clearTimeout(avisosT);
   avisosT = setTimeout(() => {
-    if (!$("aviso-semana").hidden) avisarSemanaAnterior();
-    if (!$("aviso-mes").hidden) avisarCierreMes();
+    if (!$("aviso-semana").hidden) avisarSemanaAnterior({ soloSiVisible: true });
+    if (!$("aviso-mes").hidden) avisarCierreMes({ soloSiVisible: true });
   }, retraso);
 }
 
 // Repinta sin red tras una marca local (festivo, guardia, permiso...).
-// Va con el mismo contador que cargarSemana: si entretanto se ha pedido otra
-// vista (Semana -> Mes) u otra carga, esta respuesta ya no vale.
+// Si entretanto se ha pedido otra vista (Semana -> Mes) o ha llegado una
+// carga, esta respuesta (de la cache de antes) ya no vale. Pero no anula una
+// carga de red en camino: si la hay, se repinta otra vez cuando llegue.
+let repintarSeq = 0;
 async function repintarLocal() {
-  const mia = ++cargaSeq;
+  const mia = ++repintarSeq, carga = cargaSeq, hechas = cargasHechas;
+  if (cargaEnCurso) repintarTrasCarga = true;
   const datos = st.vista === "mes" ? await llamar("repintar_mes", st.mesSel.anio, st.mesSel.mes)
                                    : await llamar("repintar", st.lunes);
-  if (mia !== cargaSeq) return;
+  if (mia !== repintarSeq || carga !== cargaSeq || hechas !== cargasHechas) return;
   pintarVista(datos, false);
   refrescarFranja();
   // un festivo, unas vacaciones o un permiso cambian lo que queda por completar
@@ -882,7 +904,8 @@ async function anadirFavorita(t) {
   // ProyectosTIC le pondria la suya por defecto sin decir nada
   const info = await llamar("actividades", t.id).catch(() => ({}));
   const f = { wp_id: t.id, tarea: t.nombre, actividad: hab?.actividad || actividadPreferida(info) };
-  const comentario = info.comentario || "";
+  // el de guardia si el unico dia marcado la tiene (como el «+» de una habitual)
+  const comentario = comentarioSugerido(info.comentario || "");
   // lo que le falta al dia, sin pasar de lo habitual; a un dia completo, nada
   // (horasPropuestas le pondria lo tipico: eso es para el «+» del dia, que se elige a proposito)
   const horasDe = (d) => { const falta = Math.max(0, d.falta || 0); return hab ? Math.min(hab.tipico, falta) : falta; };
@@ -1012,6 +1035,7 @@ async function usarHabitual(f, anadirYa = false) {
   $("horas").focus();
   estado(`Formulario rellenado con «${f.tarea}».`);
 }
+let habitualEnCurso = null;      // el «+» de habitual que se esta añadiendo
 async function anadirHabitual(f) {
   if (st.ocupado) return;
   let texto = textoDeTarea(f.wp_id);
@@ -1020,9 +1044,21 @@ async function anadirHabitual(f) {
     texto = textoDeTarea(f.wp_id) || `${f.wp_id} - ${f.tarea}`;
   }
   const info = await llamar("actividades", f.wp_id).catch(() => ({}));
-  await anadir(null, { wp: Number(f.wp_id), texto, horas: fmtHoras(f.tipico),
-                       actividad: f.actividad || actividadPreferida(info),
-                       comentario: comentarioSugerido(info.comentario || "") });
+  // mientras llegaba, se ha puesto en marcha otro apunte: anadir() no haria
+  // nada, y no debe ser sin decirlo (salvo un doble clic en este mismo «+»)
+  if (st.ocupado) {
+    if (habitualEnCurso !== Number(f.wp_id)) {
+      await avisar("No se añadió", `«${f.tarea}» no se ha añadido: había otro apunte en marcha. `
+                   + "Cuando acabe, vuelve a pulsar su «+».");
+    }
+    return;
+  }
+  habitualEnCurso = Number(f.wp_id);
+  try {
+    await anadir(null, { wp: Number(f.wp_id), texto, horas: fmtHoras(f.tipico),
+                         actividad: f.actividad || actividadPreferida(info),
+                         comentario: comentarioSugerido(info.comentario || "") });
+  } finally { habitualEnCurso = null; }
 }
 
 function irAMes(anio, mes) {
@@ -2094,6 +2130,7 @@ function sugerenciasComentario(input) {
   }
 
   input.addEventListener("focus", async () => {
+    if (focoDevuelto === input) return;       // vuelve de una pregunta: sin abrir la lista
     activo = -1;
     pintar();
     await cargarComentariosTareas();

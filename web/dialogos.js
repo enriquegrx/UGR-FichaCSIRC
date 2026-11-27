@@ -2077,6 +2077,7 @@ function buscadorTarea(input, { alElegir, fuente = null }) {
 
   let cierre = null;                  // el cierre pendiente de un blur: si se vuelve a entrar, no toca
   input.addEventListener("focus", () => {
+    if (focoDevuelto === input) return;       // vuelve de una pregunta: sin abrir la lista (y la del blur se cierra)
     clearTimeout(cierre);
     alEntrar = input.value;
     input.select(); activo = -1;
