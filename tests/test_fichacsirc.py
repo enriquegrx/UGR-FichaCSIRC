@@ -768,6 +768,24 @@ class TestPermisos(unittest.TestCase):
             self.assertEqual(core.permiso_disponible("asuntos_particulares"), 61.0)
             self.assertEqual(core.permiso_disponible("no_existe"), 0.0)
 
+    def test_permiso_en_dia_que_pasa_a_no_laborable_no_descuenta(self):
+        """Un permiso marcado el 07/12 que despues queda festivo (o un fin de
+        semana) no se ve en la tarjeta: tampoco baja el saldo. Y ya no se deja
+        poner uno en un dia no laborable."""
+        permisos = {"2026-12-07": [{"tipo": "conciliacion", "horas": 3.0}],
+                    "2026-12-09": [{"tipo": "conciliacion", "horas": 1.0}],
+                    "2026-12-12": [{"tipo": "conciliacion", "horas": 2.0}]}   # sabado
+        with mock.patch.object(core, "PERMISOS", permisos), \
+             mock.patch.object(core, "NO_LABORABLES", {"2026-12-07": "La Constitución (traslado)"}), \
+             mock.patch.object(core, "permisos_desde", return_value=dt.date(2026, 1, 1)), \
+             mock.patch.object(core, "guardar_config_valor", lambda *a: None):
+            self.assertEqual(core.permiso_usadas("conciliacion"), 1.0)
+            self.assertEqual(core.permiso_usadas("conciliacion", 2026), 1.0)
+            for iso in ("2026-12-07", "2026-12-13"):
+                with self.assertRaises(ValueError):
+                    core.anadir_permiso(iso, "conciliacion", "1:00")
+            self.assertEqual(core.horas_permiso("2026-12-07"), 3.0)
+
     def test_resumen_permisos(self):
         with mock.patch.object(core, "PERMISOS",
                                {"2026-01-05": [{"tipo": "conciliacion", "horas": 4.0}]}), \
@@ -784,6 +802,23 @@ class TestPermisos(unittest.TestCase):
         valores = {"permisos_tipos": tipos, "permisos_desde": "2026-01-01"}
         return mock.patch.object(
             core, "config_valor", lambda c, d=None: valores.get(c, d))
+
+    def test_una_actividad_para_un_solo_permiso(self):
+        """Dos tipos con la misma actividad descontarian las mismas horas de
+        los dos saldos: se rechaza (quitarla o la suya, siempre se puede)."""
+        tipos = [{"id": "ap", "nombre": "Asuntos particulares", "actividad": "Permiso"},
+                 {"id": "conc", "nombre": "Conciliación"}]
+        guardado = []
+        with self._con(tipos), mock.patch.object(core, "guardar_config_valor",
+                                                 lambda k, v: guardado.append(v)):
+            with self.assertRaises(ValueError) as cm:
+                core.fijar_actividad_permiso("conc", " permiso ")
+            self.assertIn("Asuntos particulares", str(cm.exception))
+            self.assertEqual(guardado, [])
+            core.fijar_actividad_permiso("ap", "Permiso")
+            core.fijar_actividad_permiso("conc", "Formación")
+            core.fijar_actividad_permiso("conc", "")
+        self.assertEqual(len(guardado), 3)
 
     def test_compat_modelo_viejo_de_cupo_unico(self):
         """Una config antigua con 'cupo' se lee como una unica concesion."""

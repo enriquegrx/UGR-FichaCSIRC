@@ -724,7 +724,11 @@
       return espera(vistaPermisos());
     },
     quitar_concesion: (id, i) => { permisos.find((x) => x.id === id).concesiones.splice(i, 1); return espera(vistaPermisos()); },
-    fijar_actividad_permiso: (id, act) => { permisos.find((x) => x.id === id).actividad = act; return espera(vistaPermisos()); },
+    fijar_actividad_permiso: (id, act) => {
+      const otro = act && permisos.find((x) => x.id !== id && (x.actividad || "").toLowerCase() === act.toLowerCase());
+      if (otro) return Promise.reject(new Error(`La actividad «${act}» ya va con «${otro.nombre}».`));
+      permisos.find((x) => x.id === id).actividad = act; return espera(vistaPermisos());
+    },
     info_permiso_dia: (i) => espera({ dia: i, libre: "7:00", lleno: false, ya: "0:00", jornada: "6:30",
       dia_entero: "7:00", dia_completo: "7:00", distintas: true,
       tipos: permisos.map((p) => ({ id: p.id, nombre: p.nombre, disponible: "63:30", actividad: p.actividad,

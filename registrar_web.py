@@ -224,6 +224,24 @@ def texto_fichar_hoy(r, tarea):
     return "Hoy no falta nada por fichar."
 
 
+def horas_dia(apuntes):
+    """Lo registrado en un dia, a centesimas como lo pinta la tarjeta.
+    ProyectosTIC guarda minutos: 5,17 h vuelven como 5,1667 y, sin redondear,
+    un dia con un permiso de 1:20 quedaba para siempre "falta 0h"."""
+    return round(sum(a.get("horas") or 0 for a in (apuntes or [])), 2)
+
+
+def _horas_permiso_pt(apuntes, acts_permiso):
+    """Horas de un dia imputadas con una actividad de permiso."""
+    return sum(a.get("horas") or 0 for a in (apuntes or [])
+               if str(a.get("actividad") or "").strip().lower() in acts_permiso)
+
+
+def _dia_permiso_pt(h_permiso_pt):
+    """Un dia entero de permiso imputado: ni falta ni sobra, tambien en verano."""
+    return bool(h_permiso_pt) and h_permiso_pt >= core.horas_dia_permiso() - 0.01
+
+
 def objetivo_dia(d, apuntes, acts_permiso=None):
     """Objetivo del dia contando los permisos IMPUTADOS como actividad.
 
@@ -231,12 +249,22 @@ def objetivo_dia(d, apuntes, acts_permiso=None):
     asuntos propios se trabajan 5 h, no 4,5 (5 + 2 = 7, la oficial), aunque un
     dia normal se fichen 6,5 porque el desayuno no se imputa. Asi que, si ese
     dia hay horas de una actividad de permiso, el objetivo suma el desayuno.
-    (El desayuno es de la jornada de invierno; en verano no se toca.)"""
+    (El desayuno es de la jornada de invierno; en verano no se toca.)
+
+    Un dia ENTERO de permiso imputado (horas de actividad de permiso >= la
+    jornada oficial) tiene de objetivo lo registrado (como minimo el de
+    siempre): asi la tarjeta, Por completar, las estadisticas y los totales lo
+    cuentan igual, sin falta ni exceso (en verano, 7 h de asuntos propios no
+    son "2 h de mas")."""
     obj = core.objetivo_de(d)
-    if not obj or not apuntes or core.es_verano(d):
+    if not obj or not apuntes:
         return obj
     if acts_permiso is None:
         acts_permiso = actividades_de_permiso()
+    if _dia_permiso_pt(_horas_permiso_pt(apuntes, acts_permiso)):
+        return max(obj, horas_dia(apuntes))
+    if core.es_verano(d):
+        return obj
     if any(str(a.get("actividad") or "").strip().lower() in acts_permiso for a in apuntes):
         return round(obj + core.desayuno(), 2)
     return obj
@@ -295,11 +323,10 @@ def estado_dia(d, apuntes, hoy=None, acts_permiso=None):
         acts_permiso = actividades_de_permiso()
     obj = objetivo_dia(d, apuntes, acts_permiso)
     nolab = core.es_no_laborable(iso)
-    reg = round(sum(a["horas"] for a in apuntes), 2) if apuntes else 0.0
+    reg = horas_dia(apuntes)
     h_permiso = 0 if nolab else core.horas_permiso(iso)
-    h_permiso_pt = sum(a["horas"] for a in (apuntes or [])
-                       if str(a.get("actividad") or "").strip().lower() in acts_permiso)
-    dia_permiso_pt = bool(h_permiso_pt) and h_permiso_pt >= core.horas_dia_permiso() - 0.01
+    h_permiso_pt = _horas_permiso_pt(apuntes, acts_permiso)
+    dia_permiso_pt = _dia_permiso_pt(h_permiso_pt)
     # Guardia, teletrabajo y permiso IMPUTADOS en ProyectosTic (no solo
     # marcados aqui): su tarea elegida en Herramientas > Permisos; la guardia,
     # tambien por el comentario de guardia; el permiso, tambien por actividad.
@@ -968,11 +995,11 @@ class Api:
             obj += objetivo_dia(d, por_dia.get(iso), acts)
             if inari_cfg and core.es_teletrabajo(iso):
                 try:
-                    reg += destinos.horas_dia(iso)
+                    reg += round(destinos.horas_dia(iso), 2)
                 except Exception:
                     pass
             else:
-                reg += sum(a["horas"] for a in por_dia.get(iso, []))
+                reg += horas_dia(por_dia.get(iso))
         return reg, obj
 
     MAX_HABITUALES = 5
@@ -1143,7 +1170,7 @@ class Api:
             d = lunes + dt.timedelta(days=i)
             ap = por_dia.get(d.isoformat(), [])
             obj = objetivo_dia(d, ap, acts)
-            reg = sum(a["horas"] for a in ap)
+            reg = horas_dia(ap)
             if obj and reg < obj - 0.001:
                 total += obj - reg
                 dias.append(d.isoformat())
@@ -1199,7 +1226,7 @@ class Api:
             if d.weekday() < 5 and not (con_inari and core.es_teletrabajo(iso)):
                 ap = por_dia.get(iso, [])
                 obj = objetivo_dia(d, ap, acts)
-                reg = sum(a["horas"] for a in ap)
+                reg = horas_dia(ap)
                 if obj and reg < obj - 0.001:
                     total += obj - reg
                     dias.append({"iso": iso, "texto": f"{core.DIAS_ES[d.weekday()].lower()} "
@@ -1345,7 +1372,7 @@ class Api:
         for i in dias_iso:
             if core.es_no_laborable(i):
                 continue
-            reg = sum(a["horas"] for a in (self._cache.get(i) or []))
+            reg = horas_dia(self._cache.get(i))
             obj = objetivo_dia(dt.date.fromisoformat(i), self._cache.get(i))
             if reg + horas > obj + 0.001:
                 exceso.append(f"{nombre(i)} ({_horas(reg + horas)} de {_horas(obj)})")
@@ -1515,7 +1542,17 @@ class Api:
                     core.eliminar_entrada(self._id_actual(p["id"]))
                 restaurados += 1
             except Exception as e:
+                # Un 404 al borrar o editar: el apunte ya no existe (se quito desde
+                # la web...). Reintentarlo fallaria siempre y atascaria la pila:
+                # borrarlo ya esta hecho; editarlo se descarta y se dice.
+                no_existe = str(e).startswith("Error 404") and p["tipo"] in ("borrar", "editar")
+                if no_existe and p["tipo"] == "borrar":
+                    restaurados += 1
+                    continue
                 errores += 1
+                if no_existe:
+                    ultimo = "ese apunte ya no existe en ProyectosTIC (se ha quitado de Deshacer)"
+                    continue
                 ultimo = str(e)
                 fallidos.append(p)
         if fallidos:
@@ -2468,7 +2505,7 @@ class Api:
         while d <= hasta:
             iso = d.isoformat()
             ap = por_dia.get(iso, [])
-            reg = sum(a["horas"] for a in ap)
+            reg = horas_dia(ap)
             reg_mes[d.month] += reg
             # objetivo del periodo entero (tambien lo que queda por venir)
             if d.weekday() < 5 and not (con_inari and core.es_teletrabajo(iso)):
@@ -2497,7 +2534,9 @@ class Api:
                         else:
                             racha += 1
             d += dt.timedelta(days=1)
-        total = sum(a["horas"] for a in apuntes)
+        # lo registrado, dia a dia a centesimas (como la tarjeta): con minutos
+        # sueltos la suma cruda quedaba un pelo por debajo y salia "Te faltan 0h"
+        total = sum(horas_dia(v) for v in por_dia.values())
         horas_t, nombres = collections.Counter(), {}
         for a in apuntes:
             k = str(a.get("wp_id") or a["wp_titulo"])
@@ -2587,7 +2626,7 @@ class Api:
             if d.weekday() < 5 and not (con_inari and core.es_teletrabajo(iso)):
                 ap = por_dia.get(iso, [])
                 obj = objetivo_dia(d, ap, acts)
-                reg = sum(a["horas"] for a in ap)
+                reg = horas_dia(ap)
                 obj_mes[d.month] += obj
                 cub_mes[d.month] += min(reg, obj)     # lo de mas un dia no tapa el hueco de otro
                 if obj and reg < obj - 0.001:
@@ -2633,7 +2672,7 @@ class Api:
                              "horas": a["horas"], "horas_txt": _horas(a["horas"]),
                              "actividad": a.get("actividad") or "", "comentario": a.get("comentario") or "",
                              "repetido": veces[(str(a.get("wp_id")), a.get("actividad") or "")] > 1,
-                             "justo": abs(a["horas"] - (reg - obj)) < 0.001} for a in ap]}
+                             "justo": abs(round(a["horas"], 2) - round(reg - obj, 2)) < 0.001} for a in ap]}
 
     def _fichas_meses(self, anio, hasta, obj_mes, cub_mes, n_mes, falta_mes):
         """Una ficha por mes: 'pendiente' (con dias por completar), 'completo',
@@ -2695,7 +2734,7 @@ class Api:
             self._cache[iso] = [dict(a, destino="op") for a in ap]
             # con una actividad de permiso, el objetivo es el de la jornada oficial
             obj = objetivo_dia(d, ap + [{"actividad": act} for _wp, act, _p in partes], acts)
-            falta = round(obj - sum(a["horas"] for a in ap), 2)
+            falta = round(obj - horas_dia(ap), 2)
             if falta <= 0.001:
                 saltados += 1
                 continue
@@ -2806,12 +2845,12 @@ class Api:
             # En un dia de teletrabajo cuentan las horas de INARI, no las de
             # ProyectosTic: cubos disjuntos, sin doble conteo.
             if inari_cfg and core.es_teletrabajo(iso):
-                reg = destinos.horas_dia(iso)
+                reg = round(destinos.horas_dia(iso), 2)
                 if reg:
                     tt_horas += reg
                     tt_dias += 1
             else:
-                reg = sum(a["horas"] for a in por_dia.get(iso, []))
+                reg = horas_dia(por_dia.get(iso))
             total += reg
             if d <= hoy:
                 obj_hoy += obj
@@ -3688,7 +3727,7 @@ class Api:
                 if d.isoformat() != iso]
         d = dt.date.fromisoformat(iso)
         try:
-            reg = sum(a["horas"] for a in core.entradas_dia(iso))
+            reg = horas_dia(core.entradas_dia(iso))
             obj = core.objetivo_de(d)
             if reg < obj - 0.001:
                 pend.append((d, reg, obj))

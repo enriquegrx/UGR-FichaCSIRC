@@ -3997,7 +3997,10 @@ function dlgPermisos() {
       act.addEventListener("change", async () => {
         const nueva = act.value;
         if (nueva === (f.actividad || "")) return;
-        pintar(await llamar("fijar_actividad_permiso", f.id, nueva));
+        // rechazada (p. ej. ya va con otro permiso): el aviso ya se ha dado; vuelve a la de antes
+        let r;
+        try { r = await llamar("fijar_actividad_permiso", f.id, nueva); } catch { act.value = f.actividad || ""; return; }
+        pintar(r);
         if (nueva) leerPt();
       });
       caja.append(el("div", { class: "fila pie-permiso" },

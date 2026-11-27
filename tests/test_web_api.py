@@ -103,6 +103,22 @@ class TestDiaDePermisoImputado(Base):
         with self._con_enlace(), mock.patch.object(core, "horas_dia_permiso", return_value=7.0):
             self.assertEqual(web.estado_dia(L, ap)["estado"], "parcial")
 
+    def test_dia_completo_de_permiso_en_verano_no_es_exceso(self):
+        """En verano se fichan 5 h pero un dia de permiso son 7 (la oficial): el
+        objetivo es lo registrado, asi Por completar, las estadisticas y los
+        totales no lo cuentan como 2 h de mas (la tarjeta ya decia "Permiso")."""
+        julio = dt.date(2026, 7, 15)
+        ap = [apunte(1, 7, wp="99", act="Asuntos propios")]
+        with self._con_enlace(), mock.patch.object(core, "horas_dia_permiso", return_value=7.0):
+            self.assertEqual(core.jornada_de(julio), 5)
+            self.assertEqual(web.objetivo_dia(julio, ap), 7.0)
+            e = web.estado_dia(julio, ap)
+            self.assertEqual((e["estado"], e["obj"], e["exceso"]), ("permiso", 7.0, 0.0))
+            mas = ap + [apunte(2, 1)]
+            self.assertEqual(web.objetivo_dia(julio, mas), 8.0)
+            # un rato de permiso en verano: el objetivo de siempre
+            self.assertEqual(web.objetivo_dia(julio, [apunte(1, 2, wp="99", act="Asuntos propios")]), 5)
+
     def test_sin_enlace_se_compara_como_siempre(self):
         ap = [apunte(1, 8, wp="99", act="Asuntos propios")]
         e = web.estado_dia(L, ap)                 # catalogo por defecto: sin actividad
@@ -376,6 +392,36 @@ class TestBorrarYMarcas(Base):
             r = self.api.deshacer()                     # Ctrl+Z otra vez: lo reintenta
         self.assertEqual((r["restaurados"], r["pendiente"], r["quedan"]), (1, False, 0))
         m_cr.assert_called_once()
+
+    def test_deshacer_lo_que_ya_no_existe_no_atasca_la_pila(self):
+        """Un apunte borrado desde la web de ProyectosTIC: Deshacer su alta
+        (borrarlo) ya esta hecho, y Deshacer una edicion suya se descarta.
+        Antes se reapilaban y ninguna accion anterior se podia deshacer."""
+        self._dia_cargado()
+        with mock.patch.object(core, "actualizar_entrada"), \
+             mock.patch.object(core, "crear_entrada", return_value=64077), \
+             mock.patch.object(core, "guardar_config_valores"):
+            self.api.editar(L.isoformat(), "8", "4")
+            self.api.editar(L.isoformat(), "7", "4")
+            self.api.anadir([M.isoformat()], "30", "3", "", "dev")
+        self.assertEqual(self.api.deshacer_estado()["quedan"], 3)
+        no_existe = RuntimeError("Error 404: not found")
+        with mock.patch.object(core, "eliminar_entrada", side_effect=no_existe):
+            r = self.api.deshacer()
+        self.assertEqual((r["restaurados"], r["errores"], r["pendiente"], r["quedan"]), (1, 0, False, 2))
+        with mock.patch.object(core, "actualizar_entrada", side_effect=no_existe):
+            r = self.api.deshacer()
+        self.assertEqual((r["restaurados"], r["errores"], r["pendiente"], r["quedan"]), (0, 1, False, 1))
+        self.assertIn("ya no existe", r["ultimo"])
+        with mock.patch.object(core, "actualizar_entrada") as m_ed:
+            self.assertEqual(self.api.deshacer()["restaurados"], 1)   # la primera, sigue ahi
+        m_ed.assert_called_once()
+        # un fallo de red si se reintenta
+        with mock.patch.object(core, "crear_entrada", return_value=5), \
+             mock.patch.object(core, "guardar_config_valores"):
+            self.api.anadir([M.isoformat()], "30", "1", "", "dev")
+        with mock.patch.object(core, "eliminar_entrada", side_effect=RuntimeError("Error 503: caido")):
+            self.assertTrue(self.api.deshacer()["pendiente"])
 
     def test_guardar_dia_valida_antes_de_tocar_nada(self):
         self._dia_cargado()

@@ -8,7 +8,7 @@ use crate::api::{candado, Estado};
 use crate::apuntes::{dia_corto, recordar, Paso};
 use crate::config::Cfg;
 use crate::openproject::{self, Cliente};
-use crate::reglas::{fmt_horas, redondear, Apunte, Reglas, DIAS_ES};
+use crate::reglas::{fmt_horas, horas_dia, redondear, Apunte, Reglas, DIAS_ES};
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -87,7 +87,7 @@ fn exceso(reglas: &Reglas, d: NaiveDate, ap: &[Apunte], reg: f64, obj: f64) -> V
                "id": a.id, "tarea": a.wp_titulo, "horas": a.horas, "horas_txt": fmt_horas(a.horas),
                "actividad": a.actividad, "comentario": a.comentario,
                "repetido": veces[&(a.wp_id.clone(), a.actividad.clone())] > 1,
-               "justo": (a.horas - (reg - obj)).abs() < 0.001})).collect::<Vec<_>>()})
+               "justo": (redondear(a.horas, 2) - redondear(reg - obj, 2)).abs() < 0.001})).collect::<Vec<_>>()})
 }
 
 /// Una ficha por mes: "pendiente" (con dias por completar), "completo",
@@ -127,7 +127,7 @@ pub fn calcular(reglas: &Reglas, aps: Vec<Apunte>, anio: i32, hoy: NaiveDate, co
         if d.weekday().num_days_from_monday() < 5 && !(con_inari && reglas.es_teletrabajo(&iso)) {
             let ap = pd.remove(&iso).unwrap_or_default();
             let obj = reglas.objetivo_dia(d, Some(&ap), &acts);
-            let reg: f64 = ap.iter().map(|a| a.horas).sum();
+            let reg = horas_dia(&ap);
             let m = d.month() as usize;
             obj_mes[m] += obj;
             cub_mes[m] += reg.min(obj); // lo de mas un dia no tapa el hueco de otro
@@ -219,7 +219,7 @@ pub fn plan(reglas: &Reglas, dias: &[String], aps: Vec<Apunte>, partes: &[Parte]
         let mut con_nuevo = ap.clone();
         con_nuevo.extend(partes.iter().map(|p| Apunte { actividad: p.1.clone(), ..Default::default() }));
         let obj = reglas.objetivo_dia(d, Some(&con_nuevo), &acts);
-        let falta = redondear(obj - ap.iter().map(|a| a.horas).sum::<f64>(), 2);
+        let falta = redondear(obj - horas_dia(&ap), 2);
         leidos.insert(iso.clone(), ap);
         if falta <= 0.001 {
             saltados += 1;
@@ -470,6 +470,39 @@ mod tests {
         assert_eq!(m[11]["estado"], "futuro");
         assert_eq!(m[10]["nombre"], "Noviembre");
         assert_eq!(m[10]["frac"].as_f64(), Some(redondear(45.5 / 56.0, 3)));
+    }
+
+    /// Un permiso de 1:20 deja el objetivo en 5,17 h, y lo fichado vuelve de
+    /// ProyectosTIC en minutos (5,1667): ese dia esta completo, no «falta 0h».
+    /// Y con 0:25 (objetivo 6,08, vuelve 6,0833) tampoco «te pasas 0h».
+    #[test]
+    fn minutos_sueltos_no_dejan_dias_con_falta_0() {
+        let r = Reglas::desde(&Cfg(json!({"jornada_invierno": 6.5, "tiene_verano": false, "permisos": {
+            "2026-11-09": [{"tipo": "conciliacion", "horas": "1:20"}],
+            "2026-11-10": [{"tipo": "conciliacion", "horas": "0:25"}]}}).as_object().unwrap().clone()));
+        let aps = vec![ap("2026-11-09", 5.0 + 10.0 / 60.0), ap("2026-11-10", 6.0 + 5.0 / 60.0)];
+        let hoy = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        let (res, _) = calcular(&r, aps.clone(), 2026, hoy, false);
+        let nov: Vec<&Value> = res["dias"].as_array().unwrap().iter().filter(|x| x["mes"] == 11).collect();
+        assert!(nov.iter().all(|x| x["iso"] != "2026-11-09" && x["iso"] != "2026-11-10"), "{nov:?}");
+        assert_eq!(res["n_excesos"], 0);
+        let partes = partes_de("20", "soporte", &[]).unwrap();
+        let (plan, saltados, _) = plan(&r, &["2026-11-09".into(), "2026-11-10".into()], aps, &partes, "", false);
+        assert!(plan.is_empty());
+        assert_eq!(saltados, 2);
+    }
+
+    /// 7 h de una actividad de permiso en verano (jornada 5): ni falta ni sobra.
+    #[test]
+    fn dia_de_permiso_imputado_en_verano_no_es_un_exceso() {
+        let r = Reglas::desde(&Cfg(json!({"jornada_invierno": 7, "jornada_verano": 5,
+            "permisos_tipos": [{"id": "ap", "nombre": "Asuntos", "actividad": "Asuntos propios"}]}).as_object().unwrap().clone()));
+        let mut a = ap("2026-07-15", 7.0);
+        a.actividad = "Asuntos propios".into();
+        let hoy = NaiveDate::from_ymd_opt(2026, 7, 16).unwrap();
+        let (res, _) = calcular(&r, vec![a], 2026, hoy, false);
+        assert_eq!(res["n_excesos"], 0);
+        assert!(!res["dias"].as_array().unwrap().iter().any(|x| x["iso"] == "2026-07-15"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::api::{candado, Estado};
 use crate::config::{self, Cfg};
 use crate::openproject::{self, Cliente, ErrorOp};
-use crate::reglas::{fmt_hhmm, fmt_horas, redondear, Apunte, Reglas, DIAS_ES};
+use crate::reglas::{fmt_hhmm, fmt_horas, horas_dia, redondear, Apunte, Reglas, DIAS_ES};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -161,7 +161,7 @@ fn estado_mes(reglas: &Reglas, anio: i32, mes: u32, pd: &HashMap<String, Vec<Apu
             // teletrabajo con INARI: sus horas (cubos disjuntos, sin doble conteo)
             reg += match tt.get(&d.to_string()) {
                 Some(h) => *h,
-                None => aps.map(|v| v.iter().map(|a| a.horas).sum::<f64>()).unwrap_or(0.0),
+                None => aps.map(|v| horas_dia(v)).unwrap_or(0.0),
             };
         }
         d += Duration::days(1);
@@ -287,23 +287,43 @@ pub async fn resumen_franja(e: &Estado, cfg: &Cfg) -> Value {
 }
 
 /// Teletrabajo con INARI: {iso: horas en INARI} de los dias de teletrabajo
-/// del rango (0 si no se pudieron leer, como la app de Python).
+/// del rango (0 si no se pudieron leer, como la app de Python). Tras el
+/// primer fallo no se sigue preguntando: sin VPN cada dia esperaba sus 20 s
+/// y la franja tardaba minutos en salir.
 pub async fn horas_inari(cfg: &Cfg, reglas: &Reglas, desde: NaiveDate, hasta: NaiveDate) -> HashMap<String, f64> {
-    let mut out = HashMap::new();
     if !crate::inari::configurado(cfg) {
-        return out;
+        return HashMap::new();
     }
     let cli = crate::inari::Inari::desde(cfg);
     let pid = crate::inari::proyecto(cfg);
+    let dias = dias_de_teletrabajo(reglas, desde, hasta);
+    let mut horas = Vec::new();
+    for d in &dias {
+        match cli.slots_dia(pid, d).await {
+            Ok(s) => horas.push(horas_dia(&s)),
+            Err(_) => break,
+        }
+    }
+    con_ceros(dias, horas)
+}
+
+/// Los dias L-V de teletrabajo del rango, en orden.
+fn dias_de_teletrabajo(reglas: &Reglas, desde: NaiveDate, hasta: NaiveDate) -> Vec<String> {
+    let mut out = Vec::new();
     let mut d = desde;
     while d <= hasta {
         if d.weekday().num_days_from_monday() < 5 && reglas.es_teletrabajo(&d.to_string()) {
-            let h = cli.slots_dia(pid, &d.to_string()).await.map(|s| s.iter().map(|a| a.horas).sum()).unwrap_or(0.0);
-            out.insert(d.to_string(), h);
+            out.push(d.to_string());
         }
         d += Duration::days(1);
     }
     out
+}
+
+/// {dia: horas} con 0 en los que no se llegaron a leer.
+fn con_ceros(dias: Vec<String>, horas: Vec<f64>) -> HashMap<String, f64> {
+    let mut h = horas.into_iter();
+    dias.into_iter().map(|d| (d, h.next().unwrap_or(0.0))).collect()
 }
 
 /// La franja ya con los apuntes leidos (None = sin red) y las horas de
@@ -366,7 +386,7 @@ pub async fn semana_anterior_pendiente(e: &Estado, cfg: &Cfg) -> Value {
         let d = lunes + Duration::days(i);
         let ap = pd.get(&d.to_string()).cloned().unwrap_or_default();
         let obj = reglas.objetivo_dia(d, Some(&ap), &acts);
-        let reg: f64 = ap.iter().map(|a| a.horas).sum();
+        let reg = horas_dia(&ap);
         if obj > 0.0 && reg < obj - 0.001 {
             total += obj - reg;
             dias.push(d.to_string());
@@ -424,7 +444,7 @@ pub async fn mes_pendiente(e: &Estado, cfg: &Cfg, h: NaiveDate) -> Value {
         if wd < 5 && !con_inari {
             let ap = pd.get(&d.to_string()).cloned().unwrap_or_default();
             let obj = reglas.objetivo_dia(d, Some(&ap), &acts);
-            let reg: f64 = ap.iter().map(|a| a.horas).sum();
+            let reg = horas_dia(&ap);
             if obj > 0.0 && reg < obj - 0.001 {
                 total += obj - reg;
                 dias.push(json!({"iso": d.to_string(), "texto": format!("{} {} ({} de {})",
@@ -475,6 +495,41 @@ mod tests {
         }).collect();
         let salida = franja(&reglas, Some(aps), h, &HashMap::new(), &HashMap::new());
         std::fs::write(format!("{ruta}.franja.json"), serde_json::to_string_pretty(&salida).unwrap()).unwrap();
+    }
+
+    /// Las horas de cada permiso por la actividad (sin mayusculas ni espacios).
+    #[test]
+    fn horas_imputadas_de_cada_permiso() {
+        let mapa = vec![("ap".to_string(), "asuntos propios".to_string()), ("conc".to_string(), "conciliación".to_string())];
+        let aps = vec![ap("99", "Asuntos propios ", "2026-11-02", 3.5), ap("99", "asuntos propios", "2026-11-03", 7.0),
+                       ap("10", "soporte", "2026-11-03", 2.0), ap("98", "Conciliación", "2026-11-04", 1.0 / 3.0)];
+        let r = sumar_usadas_pt(&mapa, &aps);
+        assert_eq!((r["ap"], r["conc"]), (10.5, 0.33));
+        assert_eq!(sumar_usadas_pt(&mapa, &[])["ap"], 0.0);
+    }
+
+    /// Tras el primer fallo de INARI ya no se pregunta mas: los dias que
+    /// quedan, a 0 (como si no se hubieran podido leer).
+    #[test]
+    fn inari_caido_no_pregunta_dia_a_dia() {
+        let reglas = Reglas::desde(&Cfg(json!({"teletrabajo": ["2026-11-03", "2026-11-05", "2026-11-07", "2026-11-10"]})
+            .as_object().unwrap().clone()));
+        let dias = dias_de_teletrabajo(&reglas, NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(), NaiveDate::from_ymd_opt(2026, 11, 10).unwrap());
+        assert_eq!(dias, ["2026-11-03", "2026-11-05", "2026-11-10"]);   // el sabado no
+        let m = con_ceros(dias, vec![2.5]);
+        assert_eq!((m["2026-11-03"], m["2026-11-05"], m["2026-11-10"]), (2.5, 0.0, 0.0));
+    }
+
+    /// Con minutos sueltos (permiso de 1:20: 5,17 h que vuelven 5,1667) el mes
+    /// esta al dia, no «faltan 0h».
+    #[test]
+    fn franja_al_dia_con_minutos_sueltos() {
+        let reglas = Reglas::desde(&Cfg(json!({"jornada_invierno": 6.5, "tiene_verano": false,
+            "permisos": {"2026-11-02": [{"tipo": "conciliacion", "horas": "1:20"}]}}).as_object().unwrap().clone()));
+        let aps = vec![ap("10", "soporte", "2026-11-02", 5.0 + 10.0 / 60.0), ap("10", "soporte", "2026-11-03", 6.5)];
+        let h = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+        let f = franja(&reglas, Some(aps), h, &HashMap::new(), &HashMap::new());
+        assert_eq!(f["meses"][0]["texto"], "al día ✔", "{f}");
     }
 
     #[test]

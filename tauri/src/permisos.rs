@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 const DIAS_AVISO_CADUCIDAD: i64 = 30;
+const NO_LABORABLE_PERMISO: &str = "Ese día no es laborable: un permiso solo se pone en un día de trabajo.";
 const ACTIVIDADES: [&str; 5] = ["actuacion tecnica", "correctivo", "formacion", "gestion/planificacion", "soporte"];
 
 fn hoy() -> NaiveDate {
@@ -157,8 +158,22 @@ pub async fn quitar_concesion(e: &Estado, tipo: &str, indice: usize) -> Result<V
     Ok(permisos(e, &config::leer()?).await)
 }
 
+/// Si otro tipo de permiso ya va enlazado a esa actividad: su nombre. Las
+/// horas de esa actividad se descontarian de los dos saldos a la vez.
+fn actividad_ya_usada(reglas: &Reglas, tipo: &str, actividad: &str) -> Option<String> {
+    let a = actividad.trim().to_lowercase();
+    if a.is_empty() {
+        return None;
+    }
+    reglas.tipos.iter().find(|t| t.id != tipo && t.actividad.trim().to_lowercase() == a).map(|t| t.nombre.clone())
+}
+
 pub async fn fijar_actividad_permiso(e: &Estado, tipo: &str, actividad: &str) -> Result<Value, String> {
     let actividad = actividad.trim().to_string();
+    if let Some(otro) = actividad_ya_usada(&Reglas::desde(&config::leer()?), tipo, &actividad) {
+        return Err(format!("La actividad «{actividad}» ya va con «{otro}»: sus horas se descontarían de los dos \
+                            permisos. Elige otra o quítasela antes a «{otro}»."));
+    }
     guardar_tipos(|id, m| if id == tipo {
         if actividad.is_empty() { m.remove("actividad"); } else { m.insert("actividad".into(), json!(actividad)); }
     })?;
@@ -200,6 +215,10 @@ pub fn anadir_permiso(e: &Estado, cfg: &Cfg, iso: &str, tipo: &str, horas: &Valu
                                               fmt_hhmm(disp), t.nombre, fmt_hhmm(h))}));
     }
     let Ok(d) = NaiveDate::parse_from_str(iso, "%Y-%m-%d") else { return Ok(json!({"error": "Fecha no válida."})) };
+    // en un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin motivo
+    if d.weekday().num_days_from_monday() >= 5 || reglas.es_no_laborable(iso) {
+        return Ok(json!({"error": NO_LABORABLE_PERMISO}));
+    }
     // tope: un dia completo de permiso (7 h) o la jornada si fuera mayor
     let tope = reglas.jornada_de(d).max(reglas.horas_dia_permiso());
     if reglas.horas_permiso(iso) + h > tope + 1e-9 {
@@ -274,19 +293,35 @@ pub fn marcar_anio_revisado() -> Result<Value, String> {
 /// QUE EMPIEZA). Sin esto, el saldo empezaria de cero cada 1 de enero.
 /// Devuelve true si ha apuntado algo (inicializar_permisos_anuales de Python).
 pub fn inicializar_anuales(cfg: &Cfg, h: NaiveDate) -> bool {
+    let m = anuales_por_apuntar(cfg, h);
+    !m.is_empty() && config::guardar_valores(m).is_ok()
+}
+
+/// Lo que inicializar_anuales apuntaria en la config ese dia (vacio si nada).
+fn anuales_por_apuntar(cfg: &Cfg, h: NaiveDate) -> Map<String, Value> {
     let mut m = Map::new();
     if cfg.texto("permisos_desde").is_empty() {
         m.insert("permisos_desde".into(), json!(NaiveDate::from_ymd_opt(h.year(), 1, 1).unwrap().to_string()));
     }
-    if cfg.get("permisos_anio_revisado").and_then(|v| v.as_i64().or_else(|| texto(v).parse().ok())).unwrap_or(0) == 0 {
+    if anio_revisado(cfg) == 0 {
         m.insert("permisos_anio_revisado".into(), json!(h.year()));
     }
-    !m.is_empty() && config::guardar_valores(m).is_ok()
+    m
+}
+
+/// El año de permisos ya revisado (0 si no hay ninguno).
+fn anio_revisado(cfg: &Cfg) -> i64 {
+    cfg.get("permisos_anio_revisado").and_then(|v| v.as_i64().or_else(|| texto(v).parse().ok())).unwrap_or(0)
 }
 
 pub fn toca_permisos_anio(cfg: &Cfg) -> bool {
-    let h = hoy();
-    let revisado = cfg.get("permisos_anio_revisado").and_then(|v| v.as_i64().or_else(|| texto(v).parse().ok())).unwrap_or(h.year() as i64);
+    toca_permisos_anio_en(cfg, hoy())
+}
+
+/// Si ese dia toca ofrecer los permisos del año nuevo: el año revisado es
+/// anterior. Sin año revisado (o 0) cuenta el actual, como en Python.
+fn toca_permisos_anio_en(cfg: &Cfg, h: NaiveDate) -> bool {
+    let revisado = Some(anio_revisado(cfg)).filter(|a| *a != 0).unwrap_or(h.year() as i64);
     (h.year() as i64) > revisado
 }
 
@@ -493,13 +528,29 @@ mod tests {
         assert_eq!(u27.len(), 13);
     }
 
+    /// Los mismos casos que TestPermisosAnioNuevo (Python).
     #[test]
     fn el_saldo_no_se_reinicia_cada_1_de_enero() {
+        let f = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
         // ya apuntado (instalacion de Python o primer arranque): no se toca
         let c = cfg(json!({"permisos_desde": "2026-01-01", "permisos_anio_revisado": 2026}));
-        assert!(!inicializar_anuales(&c, NaiveDate::from_ymd_opt(2027, 1, 4).unwrap()));
-        // el 4 de enero de 2027 toca ofrecer los permisos del año nuevo
-        assert!(toca_permisos_anio(&c) || hoy().year() <= 2026);
+        assert!(anuales_por_apuntar(&c, f("2027-01-04")).is_empty());
+        assert!(!inicializar_anuales(&c, f("2027-01-04")));
+        // el 31 de diciembre aun no; el 1 y el 4 de enero de 2027, si
+        assert!(!toca_permisos_anio_en(&c, f("2026-12-31")));
+        assert!(toca_permisos_anio_en(&c, f("2027-01-01")));
+        assert!(toca_permisos_anio_en(&c, f("2027-01-04")));
+        // primer arranque a mitad de año: el saldo desde el 1 de enero y el año, revisado
+        let nuevo = anuales_por_apuntar(&cfg(json!({})), f("2026-07-15"));
+        assert_eq!(nuevo.get("permisos_desde"), Some(&json!("2026-01-01")));
+        assert_eq!(nuevo.get("permisos_anio_revisado"), Some(&json!(2026)));
+        // no pisa lo que hubiera
+        let medio = anuales_por_apuntar(&cfg(json!({"permisos_desde": "2025-03-01"})), f("2026-07-15"));
+        assert_eq!(medio.keys().collect::<Vec<_>>(), vec!["permisos_anio_revisado"]);
+        // sin año revisado, o 0, cuenta el actual: no avisa
+        assert!(!toca_permisos_anio_en(&cfg(json!({})), f("2027-01-04")));
+        assert!(!toca_permisos_anio_en(&cfg(json!({"permisos_anio_revisado": 0})), f("2027-01-04")));
+        assert!(toca_permisos_anio_en(&cfg(json!({"permisos_anio_revisado": "2026"})), f("2027-01-04")));
     }
 
     /// Sin conexion, actualizar da error y no tira la ultima lectura buena
@@ -528,6 +579,57 @@ mod tests {
         let p = tauri::async_runtime::block_on(permisos(&e, &c2));
         assert_eq!(p["filas"][0]["pt_leidas"], json!(true));
         assert!(tauri::async_runtime::block_on(actualizar_usadas_pt(&e, &c2)).is_ok());
+    }
+
+    /// Como TestPermisosPorActividad (Python): la caducada sigue sumando; la
+    /// que caduca hoy o en 30 dias, «por caducar».
+    #[test]
+    fn concesiones_caducadas_y_por_caducar() {
+        let r = Reglas::desde(&cfg(json!({"permisos_tipos": [{"id": "sm", "nombre": "SM", "concesiones": [
+            {"horas": 10, "fecha_limite": "2026-11-11"}, {"horas": 20, "fecha_limite": "2026-11-12"},
+            {"horas": 30, "fecha_limite": "2026-12-12"}, {"horas": 40, "fecha_limite": "2026-12-13"}, {"horas": 5}]}]})));
+        let h = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+        let t = &r.tipos[0];
+        assert_eq!(caducadas(t, h).iter().map(|c| c.horas).collect::<Vec<_>>(), vec![10.0]);
+        assert_eq!(por_caducar(t, h).iter().map(|c| c.horas).collect::<Vec<_>>(), vec![20.0, 30.0]);
+        assert_eq!(t.cupo(), 105.0);
+    }
+
+    /// Dos permisos con la misma actividad descontarian las mismas horas de los dos.
+    #[test]
+    fn una_actividad_para_un_solo_permiso() {
+        let r = Reglas::desde(&cfg(json!({"permisos_tipos": [
+            {"id": "ap", "nombre": "Asuntos particulares", "actividad": "Permiso"},
+            {"id": "conc", "nombre": "Conciliación"}]})));
+        assert_eq!(actividad_ya_usada(&r, "conc", " permiso "), Some("Asuntos particulares".into()));
+        assert_eq!(actividad_ya_usada(&r, "ap", "Permiso"), None);      // la suya
+        assert_eq!(actividad_ya_usada(&r, "conc", ""), None);           // quitarla, siempre
+        assert_eq!(actividad_ya_usada(&r, "conc", "Formación"), None);
+    }
+
+    /// Un dia no laborable o de fin de semana no admite permiso (y no se
+    /// toca la config: sale antes).
+    #[test]
+    fn permiso_solo_en_dias_de_trabajo() {
+        let c = cfg(json!({"no_laborables": {"2026-12-07": "La Constitución (traslado)"},
+                           "permisos_tipos": [{"id": "ap", "nombre": "AP", "concesiones": [{"horas": 70}]}]}));
+        let e = Estado::default();
+        for iso in ["2026-12-07", "2026-12-12"] {
+            assert_eq!(anadir_permiso(&e, &c, iso, "ap", &json!("1:00"), true).unwrap()["error"], NO_LABORABLE_PERMISO);
+        }
+    }
+
+    /// Los festivos que faltan: sin los ya marcados ni los de fin de semana
+    /// (y en noviembre, tambien los del año siguiente).
+    #[test]
+    fn festivos_pendientes_sin_pisar_lo_marcado() {
+        let c = cfg(json!({"no_laborables": {"2026-12-08": "Mi marca", "2026-12-25": "vacaciones"}}));
+        let p = festivos_pendientes(&c, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), true, false, false, false);
+        assert!(p.contains_key("2026-12-07") && !p.contains_key("2026-12-08") && !p.contains_key("2026-12-25"));
+        assert!(p.contains_key("2027-01-01"));
+        assert!(p.keys().all(|f| NaiveDate::parse_from_str(f, "%Y-%m-%d").unwrap().weekday().num_days_from_monday() < 5));
+        let marzo = festivos_pendientes(&c, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), true, false, false, false);
+        assert!(!marzo.keys().any(|f| f.starts_with("2027")));
     }
 
     #[test]
