@@ -85,6 +85,10 @@
       ok(await hasta(() => document.querySelectorAll(".hab-fila").length >= 3), "sin tareas habituales");
       ok(await hasta(() => !document.getElementById("franja").hidden), "sin franja de resumen");
     });
+    await prueba("la demo de las pruebas va con fecha fija (un viernes), y hoy tiene su ficha", async () => {
+      ok(hoyIso() === "2026-11-13" && new Date().getDay() === 5, `hoy es ${hoyIso()}`);
+      ok(document.querySelector(".dia.hoy"), "ninguna ficha es la de hoy");
+    });
     await prueba("menú del día: orden y destacados", async () => {
       const b = menuDe(0);
       ok(b[0].textContent.includes("Copiar día anterior") && b[0].classList.contains("destacado"), "1.ª opción");
@@ -900,6 +904,46 @@
       ok(await hasta(() => $("estadisticas").hidden && dias().length === 5), "pulsado otra vez no vuelve a las fichas");
       ok(!$("b-pend").classList.contains("activo"), "el botón sigue resaltado fuera del panel");
     });
+    await prueba("por completar: «Otra tarea» sin elegir no va a la habitual, Cancelar no corta el envío y «No» al copiar deja las marcas", async () => {
+      $("b-pend").click();
+      const p = $("estadisticas");
+      ok(await hasta(() => p.querySelector(".pend-dia")), "no se ve la lista");
+      p.querySelector(".pend-ficha.anual").click();
+      const n0 = p.querySelectorAll(".pend-dia").length;
+      p.querySelector("input[data-iso]").click();
+      p.querySelector(".pend-barra .primario").click();
+      const completar = () => dlg().querySelector(".dlg-pie .primario");
+      ok(await hasta(() => dlg()?.querySelector(".pend-op-otra") && !completar().disabled), "no abre Completar con la habitual");
+      // «Otra tarea» marcada sin elegir ninguna: no se completa con la habitual de antes
+      dlg().querySelector("input[name=pend-tarea][value=otra]").click();
+      ok(completar().disabled && /elige la tarea/.test(dlg().querySelector(".pend-resumen").textContent),
+         `con «Otra tarea» sin elegir sigue la habitual: ${dlg().querySelector(".pend-resumen").textContent}`);
+      dlg().querySelector("input[name=pend-tarea]").click();
+      ok(!completar().disabled, "volver a la habitual no deja completar");
+      // Cancelar, la X o Esc mientras completa: no lo corta; se recarga y se informa
+      completar().click();
+      botonDlg("Cancelar");
+      pila[pila.length - 1]?.cerrar();
+      ok(await hasta(() => !dlg() && p.querySelectorAll(".pend-dia").length === n0 - 1),
+         "cancelar mientras completa deja el panel sin recargar");
+      ok(/Completados 1 día/.test($("estado").textContent), `no dice lo hecho: ${$("estado").textContent}`);
+      // Copiar un día: decir «No» en la pregunta no quita las marcas
+      p.querySelector("input[data-iso]").click();
+      p.querySelectorAll(".pend-barra button")[2].click();
+      ok(await hasta(() => dlg()?.querySelector("h3")?.textContent === "Copiar un día"), "no abre «Copiar un día»");
+      dlg().querySelector("input[type=date]").value = hoyIso();
+      botonDlg("Siguiente…");
+      ok(await hasta(() => !$("modal").hidden), "no pregunta antes de copiar");
+      $("modal-no").click();
+      ok(await hasta(() => !dlg() && $("modal").hidden), "no se cierra");
+      await espera(300);
+      const marcada = p.querySelector("input[data-iso]:checked");
+      ok(marcada, "decir «No» al copiar quita las marcas");
+      marcada.click();
+      ok(!p.querySelector("input[data-iso]:checked"), "no se desmarca");
+      $("b-pend").click();
+      ok(await hasta(() => $("estadisticas").hidden), "no vuelve a las fichas");
+    });
     await prueba("por completar: marcar el día, te pasas, repartir y buscar", async () => {
       $("b-pend").click();
       const p = $("estadisticas");
@@ -1531,6 +1575,46 @@
       ok(document.querySelector(".nt-est").disabled && !document.querySelector(".nt-titulo").disabled, "no bloquea solo ese campo");
       ok(document.querySelector(".nt-aviso").textContent.includes("a quién está asignada") && asig().disabled, "deja reasignar donde ProyectosTIC no deja");
       cerrarTodo();
+    });
+    await prueba("modificar tarea: elegir otra con cambios pregunta antes, y una descripción con \\r\\n no cuenta como cambio", async () => {
+      const a = api(), datos = a.tarea_datos;
+      a.tarea_datos = (id) => datos(id).then((r) => (Number(id) === 15004 && !r.error ? { ...r, descripcion: "Línea uno\r\nLínea dos" } : r));
+      try {
+        dlgModificarTarea({ tarea: { id: 15004, nombre: "Revisión de megafonía" } });
+        const guardar = () => document.querySelector(".dlg-pie button.primario");
+        ok(await hasta(() => document.querySelector(".mt-ficha")?.textContent.includes("#15004")), "no lee la tarea");
+        ok(guardar().disabled && document.querySelector(".mt-cambios").textContent.includes("Sin cambios"),
+           `la descripción con \\r\\n sale como cambiada: ${document.querySelector(".mt-cambios").textContent}`);
+        const tit = document.querySelector(".nt-titulo"), titulo0 = tit.value;
+        tit.value = "Otro título"; tit.dispatchEvent(new Event("input"));
+        const cual = document.querySelector('input[aria-label="Tarea que se modifica"]'), antes = cual.value;
+        cual.dispatchEvent(new Event("focus"));
+        cual.value = "15003"; cual.dispatchEvent(new Event("input"));
+        const caja = () => [...document.querySelectorAll(".buscador-tareas")].find((c) => !c.hidden);
+        const item = () => caja() && [...caja().querySelectorAll(".bt-item")].find((x) => x.querySelector(".bt-id")?.textContent === "15003");
+        ok(await hasta(() => item()), `no encuentra la 15003: ${caja()?.textContent}`);
+        item().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        ok(await hasta(() => !$("modal").hidden), "elegir otra tarea descarta los cambios sin preguntar");
+        $("modal-no").click();
+        await espera(300);
+        ok(tit.value === "Otro título" && document.querySelector(".mt-ficha").textContent.includes("#15004") && cual.value === antes,
+           `«Seguir aquí» no deja la tarea como estaba: ${cual.value}`);
+        tit.value = titulo0; tit.dispatchEvent(new Event("input"));
+      } finally { a.tarea_datos = datos; cerrarTodo(); }
+    });
+    await prueba("INARI: Guardar sin los desplegables cargados no borra lo que había", async () => {
+      const a = api(), config = a.inari_config, guardarApi = a.inari_guardar;
+      let mandado = null;
+      a.inari_config = () => Promise.resolve({ activo: true, url: "https://inari.example/jsonrpc.php", usuario: "u",
+                                               hay_token: true, proyecto: 7, columna: 8, carril: 9, categoria: 10 });
+      a.inari_guardar = (...args) => { mandado = args; return guardarApi(...args); };
+      try {
+        dlgInari();
+        ok(await hasta(() => dlg()?.querySelector("h3")?.textContent === "Integraciones · INARI"), "no abre");
+        botonDlg("Guardar");
+        ok(await hasta(() => mandado), "no guarda");
+        ok(JSON.stringify(mandado.slice(4)) === "[7,8,9,10]", `borra lo guardado: ${JSON.stringify(mandado)}`);
+      } finally { a.inari_config = config; a.inari_guardar = guardarApi; cerrarTodo(); }
     });
     await prueba("duplicar tarea: el árbol entero, en otro proyecto y con otro nombre", async () => {
       dlgDuplicarTarea({ tarea: { id: 15001, nombre: "[2026_AUL] Servicio" } });

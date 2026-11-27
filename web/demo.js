@@ -6,6 +6,25 @@
 (function () {
   if (!/[?&]demo\b/.test(location.search)) return;
 
+  // ?hoy=AAAA-MM-DD hace que la demo (y la app entera: app.js, dialogos.js)
+  // crean que hoy es ese dia; el reloj sigue andando desde ahi. Las pruebas de
+  // humo (?humo) van siempre con un viernes de noviembre: con la fecha real
+  // fallaban en fin de semana (no hay ficha de hoy) y a primeros de enero (no
+  // hay dias pendientes del año).
+  const HOY_HUMO = "2026-11-13";
+  const fija = ((location.search.match(/[?&]hoy=(\d{4}-\d{2}-\d{2})\b/) || [])[1])
+    || (/[?&]humo\b/.test(location.search) ? HOY_HUMO : null);
+  if (fija) {
+    const Real = Date;
+    const [fa, fm, fd] = fija.split("-").map(Number);
+    const ya = new Real();
+    const desfase = new Real(fa, fm - 1, fd, ya.getHours(), ya.getMinutes(), ya.getSeconds(), ya.getMilliseconds()) - ya;
+    window.Date = class extends Real {
+      constructor(...a) { if (a.length) super(...a); else super(Real.now() + desfase); }
+      static now() { return Real.now() + desfase; }
+    };
+  }
+
   const DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"];
   const fmt = (h) => `${Math.round(h * 100) / 100}`.replace(".", ",") + "h";
   const hoy = new Date();
