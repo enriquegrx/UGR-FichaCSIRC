@@ -194,12 +194,7 @@ pub async fn api(metodo: String, args: Vec<Value>, estado: tauri::State<'_, Esta
         // ---- PIN ----
         "pin_estado" => Ok(pin_estado(e, &cfg)),
         "pin_comprobar" => pin_comprobar(e, &cfg, &arg(&args, 0)),
-        "pin_bloquear" => {
-            if pin::guardado(&cfg).is_some() {
-                *candado(&e.desbloqueada) = Some(false);
-            }
-            Ok(json!({"bloqueada": !e.desbloqueada(&cfg)}))
-        }
+        "pin_bloquear" => Ok(pin_bloquear(e, &cfg)),
         // ---- arranque y semana ----
         "inicio" => {
             e.exigir_desbloqueo(&cfg)?;
@@ -745,11 +740,7 @@ pub async fn api(metodo: String, args: Vec<Value>, estado: tauri::State<'_, Esta
         "zoom" => Ok(json!(zoom(&cfg))),
         "tema" => Ok(Value::String(tema(&cfg))),
         "paneles" => Ok(paneles(&cfg)),
-        "guardar_vista" => {
-            let v = arg(&args, 0);
-            if v != "semana" && v != "mes" { return Ok(json!({"error": "Vista desconocida."})) }
-            guardar("vista_inicio", Value::String(v))
-        }
+        "guardar_vista" => Ok(guardar_vista(&arg(&args, 0))),
         // la pestaña abierta en la caja de habituales y favoritas: se abre como se dejo
         "pestana_tareas" => Ok(Value::String(pestana_tareas(&cfg))),
         "guardar_pestana_tareas" => {
@@ -764,11 +755,7 @@ pub async fn api(metodo: String, args: Vec<Value>, estado: tauri::State<'_, Esta
             if !TEMAS.contains(&t.as_str()) { return Ok(json!({"error": "Tema desconocido."})) }
             guardar("tema", Value::String(t))
         }
-        "guardar_zoom" => {
-            let z = args.first().and_then(Value::as_f64).unwrap_or(1.0);
-            if !ZOOMS.contains(&z) { return Ok(json!({"error": "Zoom no válido."})) }
-            guardar("zoom", json!(z))
-        }
+        "guardar_zoom" => Ok(guardar_zoom(args.first().and_then(Value::as_f64).unwrap_or(1.0))),
         "guardar_paneles" => {
             let mut todos = paneles(&cfg).as_object().cloned().unwrap_or_default();
             if let Some(m) = args.first().and_then(Value::as_object) {
@@ -832,13 +819,24 @@ fn pin_estado(e: &Estado, cfg: &Cfg) -> Value {
            "auto_min": pin_auto_min(cfg), "logo": logo(), "version": VERSION, "tema": tema(cfg)})
 }
 
+fn pin_bloquear(e: &Estado, cfg: &Cfg) -> Value {
+    if pin::guardado(cfg).is_some() {
+        *candado(&e.desbloqueada) = Some(false);
+    }
+    json!({"bloqueada": !e.desbloqueada(cfg)})
+}
+
 fn pin_comprobar(e: &Estado, cfg: &Cfg, intento: &str) -> Result<Value, String> {
+    pin_comprobar_a(e, cfg, intento, Local::now().naive_local())
+}
+
+/// pin_comprobar con la hora dada (las pruebas no tienen que esperar).
+fn pin_comprobar_a(e: &Estado, cfg: &Cfg, intento: &str, ahora: NaiveDateTime) -> Result<Value, String> {
     let Some(g) = pin::guardado(cfg) else {
         *candado(&e.desbloqueada) = Some(true);
         return Ok(json!({"ok": true}));
     };
     let intentos = cfg.objeto("pin_intentos");
-    let ahora = Local::now().naive_local();
     let hasta = intentos.get("hasta").and_then(Value::as_str)
         .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok());
     if let Some(h) = hasta.filter(|h| *h > ahora) {
@@ -879,6 +877,24 @@ fn zoom(cfg: &Cfg) -> f64 {
 fn tema(cfg: &Cfg) -> String {
     let t = cfg.texto("tema");
     if TEMAS.contains(&t.as_str()) { t } else { "sistema".into() }
+}
+
+// La vista y el zoom son comodidad: si no se pueden guardar (config.json
+// bloqueado un instante), nunca debe salir un error (como la 3.x).
+fn guardar_vista(v: &str) -> Value {
+    if v != "semana" && v != "mes" {
+        return json!({"error": "Vista desconocida."});
+    }
+    let _ = guardar("vista_inicio", json!(v));
+    json!({"ok": true})
+}
+
+fn guardar_zoom(z: f64) -> Value {
+    if !ZOOMS.contains(&z) {
+        return json!({"error": "Zoom no válido."});
+    }
+    let _ = guardar("zoom", json!(z));
+    json!({"ok": true, "zoom": z})
 }
 
 const PESTANAS_TAREAS: [&str; 2] = ["habituales", "favoritas"];
@@ -999,6 +1015,36 @@ fn actividad_preferida(cfg: &Cfg) -> String {
         .map(|k| cfg.texto(k)).find(|s| !s.is_empty()).unwrap_or_default()
 }
 
+/// La primera vez que se abre una version distinta de la ultima abierta (= se
+/// acaba de actualizar): {desde: version anterior}, para ensenar solas las
+/// Novedades; si no, null. Queda apuntada al momento: sale una sola vez. Una
+/// instalacion nueva no la ve (el asistente ya deja apuntada la version); sin
+/// nada apuntado (se viene de la 3.0.x o anterior), 'desde' va vacio.
+/// Como _novedades_tras_actualizar de registrar_web.py.
+fn novedades_tras_actualizar(cfg: &Cfg) -> Value {
+    let anterior = cfg.texto("ultima_version_abierta");
+    if anterior == VERSION {
+        return Value::Null;
+    }
+    // si no se puede apuntar, saldria en cada arranque
+    match guardar("ultima_version_abierta", json!(VERSION)) {
+        Ok(_) => json!({"desde": anterior}),
+        Err(_) => Value::Null,
+    }
+}
+
+/// Al abrir, sin PIN: sugerir ponerlo, salvo que se pidiera "No mostrar mas"
+/// hace poco (pin_sugerencia_hasta, que tambien pone el asistente). Como _sugerir_pin.
+fn sugerir_pin(cfg: &Cfg, hoy: NaiveDate) -> bool {
+    if pin::guardado(cfg).is_some() {
+        return false;
+    }
+    match NaiveDate::parse_from_str(&cfg.texto("pin_sugerencia_hasta"), "%Y-%m-%d") {
+        Ok(hasta) => hoy >= hasta,
+        Err(_) => true,
+    }
+}
+
 fn inicio(e: &Estado, cfg: &Cfg) -> Value {
     let h = hoy();
     let lunes = h - Duration::days(h.weekday().num_days_from_monday() as i64);
@@ -1015,9 +1061,9 @@ fn inicio(e: &Estado, cfg: &Cfg) -> Value {
         "toca_permisos_anio": perm::toca_permisos_anio(cfg),
         // desde el aviso diario: "Abrir «Por completar»"
         "abrir_pendientes": std::env::args().any(|a| a == "--por-completar"),
-        "novedades_tras_actualizar": null,
+        "novedades_tras_actualizar": novedades_tras_actualizar(cfg),
         "recuperada": std::mem::take(&mut *candado(&e.recuperada)),
-        "sugerir_pin": false,
+        "sugerir_pin": sugerir_pin(cfg, h),
         "avisos_local_no": cfg.lista("avisos_local_no"),
         "pin": pin_estado(e, cfg),
         "zoom": zoom(cfg),
@@ -1143,9 +1189,133 @@ async fn pintar_semana(e: &Estado, cfg: &Cfg, lunes: NaiveDate) -> Value {
     })
 }
 
+/// Pruebas que leen y escriben config.json: siempre en un temporal
+/// (FICHACSIRC_CONFIG), nunca en la del usuario, y de una en una (la variable
+/// es de todo el proceso).
+#[cfg(test)]
+pub(crate) mod config_de_prueba {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
+
+    static TURNO: Mutex<()> = Mutex::new(());
+
+    /// Deja config.json con 'contenido' (None: sin fichero) y devuelve el turno
+    /// (mientras se tenga, nadie mas la toca) y su ruta.
+    pub(crate) fn con(nombre: &str, contenido: Option<&str>) -> (MutexGuard<'static, ()>, PathBuf) {
+        let turno = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("fichacsirc-rs-api-{nombre}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ruta = dir.join("config.json");
+        let _ = std::fs::remove_file(&ruta);
+        if let Some(c) = contenido {
+            std::fs::write(&ruta, c).unwrap();
+        }
+        std::env::set_var("FICHACSIRC_CONFIG", &ruta);
+        (turno, ruta)
+    }
+
+    /// Una config en una carpeta que no existe: ni se lee ni se puede guardar.
+    pub(crate) fn imposible(nombre: &str) -> MutexGuard<'static, ()> {
+        let turno = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+        let ruta = std::env::temp_dir().join(format!("fichacsirc-rs-no-existe-{nombre}-{}", std::process::id()))
+            .join("no-existe").join("config.json");
+        std::env::set_var("FICHACSIRC_CONFIG", &ruta);
+        turno
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// El PIN 1234 tal como lo guarda la app de Python (1000 iteraciones).
+    const PIN_1234: &str = r#"{"hash": "b8ad0f1dacec0beb4f418fadcb2ee5939ef45823391bb89692028dd1b67e9cef",
+                                "sal": "00112233445566778899aabbccddeeff", "iter": 1000}"#;
+
+    fn a_las(hms: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(&format!("2026-11-27T{hms}"), "%Y-%m-%dT%H:%M:%S").unwrap()
+    }
+
+    #[test]
+    fn el_pin_espera_tras_varios_fallos_aunque_se_reinicie() {
+        let (_turno, _) = config_de_prueba::con("pin-espera", Some(&format!(r#"{{"pin": {PIN_1234}}}"#)));
+        let e = Estado::default();
+        assert!(!e.desbloqueada(&config::leer().unwrap()));
+        // los primeros fallos, sin espera
+        for _ in 0..pin::FALLOS_LIBRES {
+            let r = pin_comprobar_a(&e, &config::leer().unwrap(), "0000", a_las("10:00:00")).unwrap();
+            assert_eq!(r, json!({"error": "PIN incorrecto."}));
+        }
+        let r = pin_comprobar_a(&e, &config::leer().unwrap(), "0000", a_las("10:00:00")).unwrap();
+        assert_eq!(r["espera"], 5);
+        // se reinicia la app (estado nuevo): la espera sigue, aun acertando
+        let e = Estado::default();
+        let r = pin_comprobar_a(&e, &config::leer().unwrap(), "1234", a_las("10:00:02")).unwrap();
+        assert_eq!(r["espera"], 4, "{r}");
+        assert!(!e.desbloqueada(&config::leer().unwrap()));
+        // pasada la espera, el bueno abre y se olvidan los fallos
+        let r = pin_comprobar_a(&e, &config::leer().unwrap(), "1234", a_las("10:00:06")).unwrap();
+        assert_eq!(r, json!({"ok": true}));
+        assert!(e.desbloqueada(&config::leer().unwrap()));
+        assert!(config::leer().unwrap().get("pin_intentos").is_none());
+        // solo se guarda el hash, nunca el PIN
+        assert!(!std::fs::read_to_string(config::ruta_config()).unwrap().contains("\"1234\""));
+    }
+
+    #[test]
+    fn bloquear_solo_con_pin_y_cambiarlo_o_quitarlo_pide_el_actual() {
+        let (_turno, _) = config_de_prueba::con("pin-quitar", Some(&format!(r#"{{"pin": {PIN_1234}}}"#)));
+        let e = Estado::default();
+        let cfg = config::leer().unwrap();
+        e.desbloquear();
+        assert_eq!(pin_bloquear(&e, &cfg), json!({"bloqueada": true}));
+        assert!(e.exigir_desbloqueo(&cfg).is_err());
+        // cambiarlo o quitarlo sin el actual: no
+        assert!(ayuda::pin_fijar(&cfg, "5678", "5678", "0000").unwrap()["error"].is_string());
+        assert!(ayuda::pin_quitar(&cfg, "0000").unwrap()["error"].is_string());
+        assert!(pin::guardado(&config::leer().unwrap()).is_some());
+        // con el actual: si
+        assert_eq!(ayuda::pin_quitar(&cfg, "1234").unwrap(), json!({"ok": true}));
+        let cfg = config::leer().unwrap();
+        assert!(pin::guardado(&cfg).is_none());
+        // sin PIN, bloquear no bloquea
+        let e = Estado::default();
+        assert_eq!(pin_bloquear(&e, &cfg), json!({"bloqueada": false}));
+    }
+
+    #[test]
+    fn la_vista_y_el_zoom_no_dan_error_si_no_se_pueden_guardar() {
+        let _turno = config_de_prueba::imposible("vista");
+        assert_eq!(guardar_vista("mes"), json!({"ok": true}));
+        assert_eq!(guardar_zoom(1.25), json!({"ok": true, "zoom": 1.25}));
+        assert!(guardar_vista("otra")["error"].is_string());
+        assert!(guardar_zoom(3.0)["error"].is_string());
+    }
+
+    #[test]
+    fn las_novedades_salen_una_vez_tras_actualizar() {
+        let (_turno, ruta) = config_de_prueba::con("novedades", Some(r#"{"ultima_version_abierta": "3.2.2"}"#));
+        assert_eq!(novedades_tras_actualizar(&config::leer().unwrap()), json!({"desde": "3.2.2"}));
+        // queda apuntada: la segunda vez, nada
+        let cfg = config::leer().unwrap();
+        assert_eq!(cfg.texto("ultima_version_abierta"), VERSION);
+        assert_eq!(novedades_tras_actualizar(&cfg), Value::Null);
+        // sin nada apuntado (de la 3.0.x o antes): 'desde' vacio
+        std::fs::write(&ruta, "{}").unwrap();
+        assert_eq!(novedades_tras_actualizar(&config::leer().unwrap()), json!({"desde": ""}));
+    }
+
+    #[test]
+    fn sin_pin_se_sugiere_salvo_que_se_pidiera_no_mostrarlo() {
+        let cfg = |v: Value| Cfg(v.as_object().cloned().unwrap());
+        let hoy = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        assert!(sugerir_pin(&cfg(json!({})), hoy));
+        assert!(!sugerir_pin(&cfg(json!({"pin_sugerencia_hasta": "2026-12-27"})), hoy));
+        assert!(sugerir_pin(&cfg(json!({"pin_sugerencia_hasta": "2026-11-27"})), hoy));
+        assert!(sugerir_pin(&cfg(json!({"pin_sugerencia_hasta": "basura"})), hoy));
+        let con_pin: Value = serde_json::from_str(&format!(r#"{{"pin": {PIN_1234}}}"#)).unwrap();
+        assert!(!sugerir_pin(&cfg(con_pin), hoy));
+    }
 
     #[test]
     fn las_favoritas_se_ordenan_sin_anadir_ni_quitar() {

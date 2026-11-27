@@ -36,11 +36,15 @@ pub struct Cliente {
     http: reqwest::Client,
 }
 
+/// Un fallo de reqwest, por clases. Todo fallo de transporte sin respuesta
+/// (no conecta, tiempo agotado, conexion cortada a mitad o al leer el cuerpo)
+/// es Red, como requests.ConnectionError/Timeout en la 3.x: si se corto tras
+/// mandar la peticion, no se sabe si llego, y quien escribe debe avisarlo.
 fn desde_reqwest(e: reqwest::Error) -> ErrorOp {
-    if e.is_connect() || e.is_timeout() {
-        ErrorOp::Red(e.to_string())
-    } else if let Some(s) = e.status() {
+    if let Some(s) = e.status() {
         ErrorOp::Http(s.as_u16())
+    } else if e.is_connect() || e.is_timeout() || e.is_request() || e.is_body() {
+        ErrorOp::Red(e.to_string())
     } else {
         ErrorOp::Otro(e.to_string())
     }
@@ -194,12 +198,11 @@ impl Cliente {
     async fn enviar(&self, metodo: reqwest::Method, ruta: &str, cuerpo: Option<&Value>, oks: &[u16]) -> Result<Value, ErrorOp> {
         let (codigo, texto) = self.enviar_crudo(metodo, ruta, cuerpo).await?;
         if !oks.contains(&codigo) {
-            if codigo == 401 || codigo == 403 || codigo >= 500 {
+            if codigo == 401 || codigo >= 500 {
                 return Err(ErrorOp::Http(codigo));
             }
-            // 422 y compania: el motivo que da ProyectosTIC (como la app de Python)
-            let corto: String = texto.chars().take(200).collect();
-            return Err(ErrorOp::Otro(format!("Error {codigo}: {corto}")));
+            // 403, 422 y compania: el motivo que da ProyectosTIC, en claro
+            return Err(ErrorOp::Otro(mensaje_error_apunte(&texto, codigo)));
         }
         Ok(serde_json::from_str(&texto).unwrap_or(Value::Null))
     }
@@ -337,12 +340,14 @@ impl Cliente {
 
     /// Todas las tareas que cuelgan de 'id', a cualquier nivel, abiertas y
     /// cerradas (con el filtro puesto no se aplica el de "solo abiertas").
-    /// Nivel a nivel, primero las de arriba. None si pasan de 'tope'.
+    /// Nivel a nivel, primero las de arriba. None si pasan de 'tope'; y un
+    /// error si bajan mas de MAX_NIVELES (no se da por completo un arbol cortado).
     pub async fn descendientes(&self, id: i64, tope: usize) -> Result<Option<Vec<Value>>, ErrorOp> {
         let mut out: Vec<Value> = Vec::new();
         let mut vistas: HashSet<i64> = HashSet::from([id]);
         let mut nivel = vec![id];
-        for _ in 0..MAX_NIVELES {
+        // una vuelta de mas: solo para saber si las del ultimo nivel tienen hijas
+        for vuelta in 0..=MAX_NIVELES {
             let mut siguiente = Vec::new();
             for trozo in nivel.chunks(40) {
                 let filtros = filtro_hijas(trozo);
@@ -350,6 +355,10 @@ impl Cliente {
                     let Some(n) = w["id"].as_i64() else { continue };
                     if !vistas.insert(n) {
                         continue;
+                    }
+                    if vuelta == MAX_NIVELES {
+                        return Err(ErrorOp::Otro(format!(
+                            "De esta tarea cuelgan tareas a más de {MAX_NIVELES} niveles: son demasiados para duplicarla desde aquí.")));
                     }
                     if out.len() >= tope {
                         return Ok(None);
@@ -434,6 +443,20 @@ pub fn mensaje_error(texto: &str, codigo: u16) -> String {
         403 => "ProyectosTIC no te deja crear tareas en este proyecto.".into(),
         404 => "ProyectosTIC no encuentra el proyecto (o la tarea de la que cuelga): ya no existe o no lo ves.".into(),
         _ => motivo_o(texto, format!("ProyectosTIC no ha aceptado la tarea (error {codigo}).")),
+    }
+}
+
+/// Por que ProyectosTIC no ha aceptado un apunte (crearlo, cambiarlo,
+/// borrarlo o pedir sus actividades): el mensaje de su respuesta, no el JSON
+/// crudo; si no trae ninguno, "Error 422: " y el principio de la respuesta.
+pub fn mensaje_error_apunte(texto: &str, codigo: u16) -> String {
+    match codigo {
+        403 => "ProyectosTIC no te deja imputar ni cambiar horas en esta tarea (403): pide permiso en su proyecto.".into(),
+        404 => "ProyectosTIC no encuentra el apunte o la tarea (404): ya no existe o no la ves.".into(),
+        _ => {
+            let corto: String = texto.chars().take(200).collect();
+            motivo_o(texto, format!("Error {codigo}: {corto}").trim_end().to_string())
+        }
     }
 }
 
@@ -655,28 +678,35 @@ pub fn elegir_actividad<'a>(acts: &'a [(String, String)], nombre: &str) -> Optio
         .map(|(_, h)| h.as_str())
 }
 
-/// "PT3H30M" -> 3.5 (como _parse_horas).
+/// "PT3H30M" -> 3.5; "P1DT6H" -> 30 (como _parse_horas). Semanas (168 h),
+/// dias (24 h), horas, minutos y segundos; años y meses no se cuentan (no
+/// tienen horas fijas y ProyectosTIC no los usa). La M antes de la T es un mes.
 pub fn duracion(iso: &str) -> f64 {
-    let numero_antes = |marca: char| -> f64 {
-        let Some(pos) = iso.find(marca) else { return 0.0 };
-        let previo = &iso[..pos];
-        let ini = previo.rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map(|i| i + 1).unwrap_or(0);
-        previo[ini..].parse().unwrap_or(0.0)
-    };
-    let horas = numero_antes('H');
-    // los minutos van tras la T (P1M seria un mes)
-    let minutos = iso.find('T').map(|t| {
-        let resto = &iso[t..];
-        match resto.find('M') {
-            Some(pos) => {
-                let previo = &resto[..pos];
-                let ini = previo.rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map(|i| i + 1).unwrap_or(0);
-                previo[ini..].parse().unwrap_or(0.0)
+    let mut horas = 0.0;
+    let mut tras_t = false;
+    let mut numero = String::new();
+    for c in iso.trim().chars() {
+        match c {
+            'T' | 't' => {
+                tras_t = true;
+                numero.clear();
             }
-            None => 0.0,
+            '0'..='9' | '.' | ',' => numero.push(if c == ',' { '.' } else { c }),
+            _ => {
+                let n: f64 = numero.parse().unwrap_or(0.0);
+                numero.clear();
+                horas += match (c.to_ascii_uppercase(), tras_t) {
+                    ('W', false) => n * 168.0,
+                    ('D', false) => n * 24.0,
+                    ('H', true) => n,
+                    ('M', true) => n / 60.0,
+                    ('S', true) => n / 3600.0,
+                    _ => 0.0,
+                };
+            }
         }
-    }).unwrap_or(0.0);
-    redondear(horas + minutos / 60.0, 4)
+    }
+    redondear(horas, 4)
 }
 
 fn apunte(e: &Value) -> Apunte {
@@ -728,6 +758,119 @@ pub async fn diagnostico(e: &ErrorOp) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+
+    type Responder = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
+
+    /// Un ProyectosTIC de mentira en 127.0.0.1 (no sale a la red): a cada
+    /// peticion responde lo que diga 'responder' segun la ruta, o corta la
+    /// conexion sin responder (None). Devuelve un Cliente que apunta a el.
+    fn servidor_local(responder: Responder) -> Cliente {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let puerto = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let mut buf = Vec::new();
+                let mut trozo = [0u8; 4096];
+                // la cabecera entera y el cuerpo (Content-Length)
+                let ruta = loop {
+                    let Ok(n) = c.read(&mut trozo) else { break None };
+                    if n == 0 { break None }
+                    buf.extend_from_slice(&trozo[..n]);
+                    let texto = String::from_utf8_lossy(&buf).to_string();
+                    let Some(fin) = texto.find("\r\n\r\n") else { continue };
+                    let largo = texto[..fin].lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    }).unwrap_or(0);
+                    if buf.len() >= fin + 4 + largo {
+                        break texto.lines().next().and_then(|l| l.split(' ').nth(1)).map(String::from);
+                    }
+                };
+                let Some(ruta) = ruta else { continue };
+                if let Some((codigo, cuerpo)) = responder(&ruta) {
+                    let _ = write!(c, "HTTP/1.1 {codigo} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+                                   cuerpo.len());
+                }
+                // None: se cierra sin responder, como un corte a mitad
+            }
+        });
+        let cfg = Cfg(json!({"base_url": format!("http://127.0.0.1:{puerto}"), "api_key": "x"}).as_object().cloned().unwrap());
+        Cliente::desde(&cfg).unwrap()
+    }
+
+    fn esperar<T>(f: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(f)
+    }
+
+    #[test]
+    fn un_corte_tras_mandar_la_peticion_es_de_red() {
+        // la peticion llega y la conexion se corta antes de la respuesta: no se
+        // sabe si se creo, asi que es Red (quien escribe avisa de no repetir)
+        let cli = servidor_local(Box::new(|_| None));
+        match esperar(cli.crear_tarea(&json!({"subject": "x"}), true)) {
+            Err(ErrorOp::Red(_)) => {}
+            otro => panic!("deberia ser Red: {otro:?}"),
+        }
+        match esperar(cli.crear("2026-11-27", "11754", 1.0, "", None)) {
+            Err(ErrorOp::Red(_)) => {}
+            otro => panic!("deberia ser Red: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn al_fichar_se_ve_el_motivo_de_proyectostic() {
+        let cli = servidor_local(Box::new(|ruta| Some(if ruta.ends_with("/time_entries") {
+            (422, r#"{"_type":"Error","errorIdentifier":"urn:openproject-org:api:v3:errors:PropertyConstraintViolation","message":"Actividad no es válida."}"#.into())
+        } else if ruta.contains("/time_entries/1") {
+            (403, r#"{"_type":"Error","message":"You are not authorized to access this resource."}"#.into())
+        } else {
+            (404, String::new())
+        })));
+        let err = esperar(cli.crear("2026-11-27", "11754", 1.0, "", None)).unwrap_err();
+        assert_eq!(err.to_string(), "Actividad no es válida.");
+        let err = esperar(cli.eliminar("1")).unwrap_err();
+        assert!(err.to_string().contains("no te deja imputar"), "{err}");
+        let err = esperar(cli.eliminar("2")).unwrap_err();
+        assert!(err.to_string().contains("no encuentra el apunte"), "{err}");
+    }
+
+    #[test]
+    fn el_mensaje_de_un_apunte_rechazado() {
+        assert_eq!(mensaje_error_apunte(r#"{"message":"Horas no es válido."}"#, 422), "Horas no es válido.");
+        let varios = r#"{"_type":"Error","message":"Multiple field constraints have been violated.","_embedded":{"errors":[{"message":"Actividad no es válida."},{"message":"Horas no es válido."}]}}"#;
+        assert_eq!(mensaje_error_apunte(varios, 422), "Actividad no es válida. Horas no es válido.");
+        // si no es JSON de ProyectosTIC: el codigo y el principio de la respuesta, como antes
+        assert_eq!(mensaje_error_apunte("<html>", 409), "Error 409: <html>");
+        assert_eq!(mensaje_error_apunte("", 409), "Error 409:");
+        assert!(mensaje_error_apunte("", 403).contains("403"));
+    }
+
+    /// Un arbol en cadena (cada tarea, madre de la siguiente) hasta 'hondo'.
+    fn arbol_en_cadena(hondo: i64) -> Cliente {
+        servidor_local(Box::new(move |ruta| {
+            // ?filters=[{"parent":{"operator":"=","values":["5"]}}] (codificado)
+            let madre: i64 = ruta.split("values%22%3A%5B%22").nth(1)
+                .and_then(|r| r.split("%22").next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+            let hijas: Vec<Value> = if madre < hondo { vec![json!({"id": madre + 1})] } else { vec![] };
+            Some((200, json!({"total": hijas.len(), "_embedded": {"elements": hijas}}).to_string()))
+        }))
+    }
+
+    #[test]
+    fn un_arbol_demasiado_hondo_no_se_da_por_completo() {
+        // 15 niveles por debajo: entero
+        let todas = esperar(arbol_en_cadena(15).descendientes(0, 200)).unwrap().unwrap();
+        assert_eq!(todas.len(), 15);
+        // 17: antes salian 15 sin avisar; ahora se dice
+        match esperar(arbol_en_cadena(17).descendientes(0, 200)) {
+            Err(ErrorOp::Otro(m)) => assert!(m.contains("niveles"), "{m}"),
+            otro => panic!("deberia avisar de los niveles: {otro:?}"),
+        }
+        // el tope de tareas sigue igual
+        assert!(esperar(arbol_en_cadena(15).descendientes(0, 3)).unwrap().is_none());
+    }
 
     #[test]
     fn duraciones() {
@@ -736,6 +879,16 @@ mod tests {
         assert_eq!(duracion("PT45M"), 0.75);
         assert_eq!(duracion("PT1.5H"), 1.5);
         assert_eq!(duracion(""), 0.0);
+        // ProyectosTIC pasa a dias lo que llega a 24 h: hay que sumarlos
+        assert_eq!(duracion("P1DT6H"), 30.0);
+        assert_eq!(duracion("P1D"), 24.0);
+        assert_eq!(duracion("P1W"), 168.0);
+        assert_eq!(duracion("P1W1DT8H"), 200.0);
+        assert_eq!(duracion("P2DT30M"), 48.5);
+        assert_eq!(duracion("PT1H30M36S"), 1.51);
+        // la M antes de la T es un mes, no minutos
+        assert_eq!(duracion("P1M"), 0.0);
+        assert_eq!(duracion("P0D"), 0.0);
     }
 
     #[test]

@@ -56,7 +56,8 @@ pub fn estimado_de(v: &Value) -> Result<Option<f64>, String> {
 fn rechazo(err: ErrorOp, sin_respuesta: &str) -> Result<Value, String> {
     match err {
         ErrorOp::Otro(m) => error(m),
-        err @ ErrorOp::Red(_) => error(format!("{err} {sin_respuesta}").trim_end()),
+        // el mismo texto que la 3.x (sin el detalle en ingles de reqwest)
+        ErrorOp::Red(_) => error(format!("No se pudo conectar con ProyectosTIC. {sin_respuesta}").trim_end()),
         err => Err(err.to_string()),
     }
 }
@@ -97,19 +98,48 @@ pub async fn crear(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String> {
     };
     let id = t["id"].as_i64().unwrap_or(0);
     let nombre = t["nombre"].as_str().unwrap_or(&titulo).to_string();
-    if d["favorita"].as_bool().unwrap_or(false) {
-        favorita(e, &config::leer()?, id, &nombre, true)?;
-    } else {
-        let mut ex = candado(&e.extras);
-        if !ex.iter().any(|x| id_entero(&x["id"]) == Some(id)) {
-            ex.insert(0, json!({"id": id, "nombre": nombre}));
-        }
+    // La tarea YA esta creada: lo que falle de aqui en adelante es local y no
+    // puede devolverse como error (el usuario la crearia otra vez).
+    let mut aviso = None;
+    let en_favoritas = d["favorita"].as_bool().unwrap_or(false)
+        && match config::leer().and_then(|c| favorita(e, &c, id, &nombre, true)) {
+            Ok(()) => true,
+            Err(_) => {
+                aviso = Some("La tarea se ha creado, pero no se pudo guardar en favoritas.");
+                false
+            }
+        };
+    if !en_favoritas {
+        en_sesion(e, id, &nombre);
     }
     // la proxima vez, el mismo proyecto ya elegido
     let mut m = Map::new();
     m.insert("nueva_tarea_proyecto".into(), json!(pid));
     let _ = config::guardar_valores(m);
-    Ok(json!({"ok": true, "tarea": t, "tareas": tareas(e, &config::leer()?)}))
+    Ok(tras_guardar(e, cfg, t, aviso))
+}
+
+/// La tarea en el desplegable de esta sesion (como una buscada).
+fn en_sesion(e: &Estado, id: i64, nombre: &str) {
+    let mut ex = candado(&e.extras);
+    if !ex.iter().any(|x| id_entero(&x["id"]) == Some(id)) {
+        ex.insert(0, json!({"id": id, "nombre": nombre}));
+    }
+}
+
+/// La respuesta tras crear o modificar una tarea en ProyectosTIC: siempre
+/// {ok}, aunque no se pueda leer la config (se usa la de antes) y, si algo
+/// local no se pudo guardar, con un 'aviso'.
+fn tras_guardar(e: &Estado, cfg: &Cfg, t: Value, aviso: Option<&str>) -> Value {
+    let lista = match config::leer() {
+        Ok(c) => tareas(e, &c),
+        Err(_) => tareas(e, cfg),
+    };
+    let mut r = json!({"ok": true, "tarea": t, "tareas": lista});
+    if let Some(a) = aviso {
+        r["aviso"] = json!(a);
+    }
+    r
 }
 
 /// A quien se le puede asignar una tarea del proyecto: sus miembros con un rol
@@ -286,8 +316,10 @@ pub async fn modificar(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String
     let Some(t) = openproject::wp_resumen(&w) else {
         return error("ProyectosTIC ha respondido, pero sin los datos de la tarea. Mira allí si se ha guardado.");
     };
-    renombrar(e, cfg, id, t["nombre"].as_str().unwrap_or(""))?;
-    Ok(json!({"ok": true, "tarea": t, "tareas": tareas(e, &config::leer()?)}))
+    // el cambio YA esta guardado en ProyectosTIC: lo local no puede dar error
+    let aviso = renombrar(e, cfg, id, t["nombre"].as_str().unwrap_or("")).err()
+        .map(|_| "El cambio se ha guardado, pero no se pudo poner el nombre nuevo en tus favoritas.");
+    Ok(tras_guardar(e, cfg, t, aviso))
 }
 
 // ---------------------------------------------------------------- duplicar
@@ -304,8 +336,12 @@ pub async fn plan_duplicar(cfg: &Cfg, id: &Value) -> Result<Value, String> {
     };
     // sin la lista de estados no se sabe cuales estan cerradas: se dan por abiertas
     let cerrados = cli.estados_cerrados().await.unwrap_or_default();
-    let Some(resto) = cli.descendientes(id, MAX_DUPLICAR - 1).await.map_err(|err| err.to_string())? else {
-        return error(format!("De esta tarea cuelgan más de {MAX_DUPLICAR} tareas: son demasiadas para duplicarlas desde aquí."));
+    let resto = match cli.descendientes(id, MAX_DUPLICAR - 1).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return error(format!("De esta tarea cuelgan más de {MAX_DUPLICAR} tareas: son demasiadas para duplicarlas desde aquí.")),
+        // demasiados niveles: se dice, en vez de duplicar un arbol cortado
+        Err(ErrorOp::Otro(m)) => return error(m),
+        Err(err) => return Err(err.to_string()),
     };
     let nodos: Vec<Value> = std::iter::once(&raiz).chain(resto.iter())
         .filter_map(|w| openproject::nodo_plan(w, &cerrados)).collect();
@@ -347,6 +383,28 @@ pub async fn duplicar_una(cfg: &Cfg, d: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creada_la_tarea_un_fallo_local_no_es_un_error() {
+        // config.json que no se puede leer ni guardar tras crearla en ProyectosTIC
+        let _turno = crate::api::config_de_prueba::imposible("tras-crear");
+        let e = Estado::default();
+        let cfg = Cfg(json!({"favoritos": [{"id": 5, "nombre": "Fav"}]}).as_object().cloned().unwrap());
+        assert!(config::leer().is_err());
+        let favorita_falla = config::leer().and_then(|c| favorita(&e, &c, 9, "Nueva", true)).is_err();
+        assert!(favorita_falla);
+        en_sesion(&e, 9, "Nueva");
+        let r = tras_guardar(&e, &cfg, json!({"id": 9, "nombre": "Nueva"}), Some("no se pudo"));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["aviso"], "no se pudo");
+        // en el desplegable: la nueva (de esta sesion) y las favoritas de antes
+        let ids: Vec<i64> = r["tareas"].as_array().unwrap().iter().filter_map(|t| t["id"].as_i64()).collect();
+        assert_eq!(ids, vec![9, 5]);
+        // sin nada que avisar, sin 'aviso'
+        assert!(tras_guardar(&e, &cfg, json!({"id": 9}), None).get("aviso").is_none());
+        // renombrar una favorita sin poder guardar: Err, que modificar() convierte en aviso
+        assert!(renombrar(&e, &cfg, 5, "Otro nombre").is_err());
+    }
 
     #[test]
     fn el_tiempo_estimado() {

@@ -256,8 +256,9 @@ function ocultarAviso() {
 }
 // Tras crear una tarea en ProyectosTIC: lo dice abajo, con un enlace para
 // verla alli (crearla no se deshace desde aqui).
-function avisoTareaCreada(t) {
-  avisoTarea(`Tarea ${t.id} creada en ProyectosTIC: «${t.nombre}».`, t.id);
+// 'aviso': lo que no se pudo guardar en local (la tarea SI se ha creado).
+function avisoTareaCreada(t, aviso = "") {
+  avisoTarea(`Tarea ${t.id} creada en ProyectosTIC: «${t.nombre}».${aviso ? " " + aviso : ""}`, t.id);
 }
 // Lo mismo tras modificar o duplicar: el texto, y la tarea que abre el enlace.
 function avisoTarea(texto, id) {

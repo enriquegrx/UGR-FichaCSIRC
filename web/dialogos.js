@@ -2945,7 +2945,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     cerrarDeVerdad();
     await (alCrear ? alCrear(r.tarea) : usarTareaEnFormulario(r.tarea));
     if (!pila.length) $("horas").focus();
-    avisoTareaCreada(r.tarea);
+    avisoTareaCreada(r.tarea, r.aviso);
   }
 
   // Con una descripcion escrita, cerrar pregunta antes (Esc, la X o Cancelar).
@@ -3218,7 +3218,7 @@ function dlgModificarTarea({ tarea = null } = {}) {
     ponerTareas(r.tareas);
     if (enFormulario) $("tarea").value = textoDeTarea(t0.id) || `${r.tarea.id} - ${r.tarea.nombre}`;
     cerrarDeVerdad();
-    avisoTarea(`Tarea ${r.tarea.id} modificada en ProyectosTIC: «${r.tarea.nombre}».`, r.tarea.id);
+    avisoTarea(`Tarea ${r.tarea.id} modificada en ProyectosTIC: «${r.tarea.nombre}».${r.aviso ? " " + r.aviso : ""}`, r.tarea.id);
   }
 
   // Con cambios sin guardar, cerrar pregunta antes (Esc, la X o Cancelar).
