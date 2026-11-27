@@ -500,7 +500,11 @@
     editar: (fecha, id, horas) => {
       const a = (apuntes[fecha] || []).find((x) => String(x.id) === String(id));
       if (!a) return espera({ error: "Ese apunte ya no está." });
-      a.horas = parseFloat(String(horas).replace(",", "."));
+      // como el motor: ni horas que no sean un numero ni fuera de rango (no NaN)
+      const h = Number(String(horas).trim().replace(",", "."));
+      if (!String(horas).trim() || !Number.isFinite(h)) return espera({ error: "Escribe un número de horas válido." });
+      if (!(h > 0 && h <= 24)) return espera({ error: "Las horas deben estar entre 0 y 24." });
+      a.horas = h;
       return espera({ ok: true });
     },
     asociar: (wp, act) => { asoc[act] = Number(wp); return espera({ ...asoc }); },
@@ -513,8 +517,9 @@
     proyectos_ocultos_guardar: (ids) => { ocultosDemo = ids.map(Number); return espera([...ocultosDemo]); },
     proyectos: () => espera([{ id: 1, nombre: "Sistemas de Gestión" }, { id: 2, nombre: "ATE" },
                               { id: 3, nombre: "Aulas y Teledocencia" }]),
-    tareas_de_proyecto: (pid) => espera(pid === "2" ? { error: "No tienes permiso para ver las tareas de este proyecto." }
-      : pid === "3" ? { tareas: tareasAulas.map((t) => ({ ...t })) }
+    // el motor acepta el proyecto como numero o como texto
+    tareas_de_proyecto: (pid) => espera(String(pid) === "2" ? { error: "No tienes permiso para ver las tareas de este proyecto." }
+      : String(pid) === "3" ? { tareas: tareasAulas.map((t) => ({ ...t })) }
       : { tareas: [...tareas, { id: 14000, nombre: "[ASG] Migración de correo" }] }),
     // ---- crear tareas ----
     nueva_tarea_proyectos: () => espera({ proyectos: proyectosCrear.map((p) => ({ ...p })), ultimo: ultimoCrear,
@@ -580,6 +585,9 @@
     tarea_modificar: (d) => {
       const id = Number(d.id), t = tareaDemo(id);
       if (!t) return espera({ error: NO_ESTA });
+      // como el motor: la version es un entero (la de la tarea leida) y algo tiene que cambiar
+      if (!Number.isInteger(d.version)) return espera({ error: "Vuelve a abrir la tarea antes de modificarla." });
+      if (!["titulo", "descripcion", "estimado", "padre", "asignado"].some((k) => k in d)) return espera({ error: "No has cambiado nada." });
       if ("titulo" in d && /rechaza/i.test(d.titulo)) return espera({ error: "Asunto ya está en uso." });
       const x = { ...detalle(id), version: (detalle(id).version || 0) + 1 };
       if ("descripcion" in d) x.descripcion = String(d.descripcion).trim();
@@ -713,6 +721,10 @@
       return { nombre: p.nombre, n: aps.length, semana: !!p.semana, total: fmt(aps.reduce((s, a) => s + a.horas, 0)) };
     })),
     guardar_plantilla_dia: (i, nombre) => {
+      // como el motor
+      nombre = String(nombre || "").trim();
+      if (!nombre) return espera({ error: "Ponle un nombre a la plantilla." });
+      if (!(apuntes[i] || []).length) return espera({ error: "Ese día no tiene apuntes de ProyectosTic que guardar." });
       plantillas.push({ nombre, apuntes: (apuntes[i] || []).map((a) => ({ id: a.wp_id, horas: a.horas })) });
       return espera({ ok: true, n: (apuntes[i] || []).length });
     },

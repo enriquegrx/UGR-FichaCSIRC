@@ -53,6 +53,11 @@ function dialogo({ titulo, ancho = 520, botones = [] }) {
 const cerrarBoton = { texto: "Cerrar", accion: (d) => d.cerrar() };
 const cancelarBoton = { texto: "Cancelar", accion: (d) => d.cerrar() };
 
+// Lo que se ve cuando la llamada de un panel lanza (llamar() ya ha avisado):
+// en vez de quedarse en «Calculando…» o «Buscando…», lo dice y deja reintentar.
+const sinCargar = (reintentar) => el("div", { class: "nota rojo" }, "No se pudo cargar. ",
+  el("button", { type: "button", class: "enlace", text: "Reintentar", onclick: () => reintentar() }));
+
 // ---- piezas de formulario ----
 function rejilla(...filas) {
   const g = el("div", { class: "rejilla" });
@@ -211,13 +216,15 @@ function dlgEditarDia(dia, { nueva = false, tarea = null, horas = null } = {}) {
       el("span", { class: "ed-h" }, f.horas, " h"), tarea, f.act, botonBorrar(f));
     filas.push(f);
     lista.append(f.fila);
-    tarea.addEventListener("input", () => { f.wpId = null; });     // reescribir = volver a elegir
+    tarea.addEventListener("input", () => { f.wpId = null; f.comentario = ""; });     // reescribir = volver a elegir
     const elegir = async (t, actividad = "") => {
       f.wpId = Number(t.id);
       const sel = selectorActividad(t.id, actividad);
       f.act.replaceWith(sel);
       f.act = sel;
       const r = await sel.cargar();
+      // si mientras llegaba se eligio otra tarea, esta respuesta ya no vale
+      if (f.act !== sel) return;
       f.comentario = r.comentario || "";
       f.horas.focus();
     };
@@ -443,7 +450,11 @@ function montarEstadisticas(cont, { periodo = "mes", ref = hoyIso(), alTitulo = 
     const mio = ++seq;
     cuerpo.replaceChildren(nota("Calculando…"));
     let r;
-    try { r = await llamar("estadisticas", periodo, ref); } catch (_e) { return; }
+    try { r = await llamar("estadisticas", periodo, ref); } catch (_e) {
+      // que no se quede en «Calculando…» ni con el informe del periodo anterior
+      if (mio === seq) { cuerpo.replaceChildren(sinCargar(cargar)); ultimo = null; bInforme.disabled = true; }
+      return;
+    }
     if (mio !== seq) return;
     if (r.error) { cuerpo.replaceChildren(nota(r.error, "rojo")); ultimo = null; bInforme.disabled = true; return; }
     alTitulo(r.titulo);
@@ -654,6 +665,9 @@ function montarPendientes(cont, { alTitulo = () => {}, alIrADia = () => {}, alDa
   function ponerModo(m) {
     modo = m;
     ancla = null;
+    // sin datos aun, o con el error a la vista: nada que repintar (se veria
+    // «Todo completo» con la respuesta vacia del error)
+    if (!datos || datos.error) return;
     pintar();
   }
 
@@ -673,7 +687,14 @@ function montarPendientes(cont, { alTitulo = () => {}, alIrADia = () => {}, alDa
     const mio = ++seq;
     cuerpo.replaceChildren(nota("Buscando los días sin completar…"));
     let r;
-    try { r = await llamar("por_completar", anio); } catch (_e) { return; }
+    try { r = await llamar("por_completar", anio); } catch (_e) {
+      if (mio === seq) {
+        datos = null;
+        barra.hidden = true; fichas.hidden = true; cifras.textContent = "";
+        cuerpo.replaceChildren(sinCargar(cargar));
+      }
+      return;
+    }
     if (mio !== seq) return;
     datos = r;
     anio = r.anio;
@@ -697,6 +718,7 @@ function montarPendientes(cont, { alTitulo = () => {}, alIrADia = () => {}, alDa
   function elegir(f) {
     filtro = f;
     ancla = null;
+    if (!datos || datos.error) return;
     pintar();
   }
 
@@ -1319,7 +1341,10 @@ function dlgBuscarApuntes() {
     if (q.replace(/\s/g, "").length < 2) { lista.replaceChildren(); info.textContent = AYUDA; info.className = "nota tenue"; return; }
     info.textContent = "Buscando…";
     let r;
-    try { r = await llamar("buscar_apuntes", q, Number(anio.value)); } catch (_e) { return; }
+    try { r = await llamar("buscar_apuntes", q, Number(anio.value)); } catch (_e) {
+      if (mio === seq) { info.textContent = "No se pudo buscar: vuelve a intentarlo."; info.className = "nota rojo"; }
+      return;
+    }
     if (mio !== seq) return;
     if (r.error) { info.textContent = r.error; info.className = "nota rojo"; lista.replaceChildren(); return; }
     info.className = "nota tenue";
@@ -1688,7 +1713,7 @@ function pieOcultos(todos, reciente, alCambiar) {
 
 /* Herramientas > Proyectos visibles: que proyectos salen al buscar una tarea. */
 function dlgProyectosVisibles({ alGuardar = null } = {}) {
-  let casillas = [];
+  let casillas = [], cargado = false;      // sin la lista, Guardar dejaria todos a la vista
   const lista = el("div", { class: "pv-lista" });
   const info = nota("Cargando proyectos…");
   const d = dialogo({ titulo: "Proyectos visibles", ancho: 520, botones: [
@@ -1712,10 +1737,12 @@ function dlgProyectosVisibles({ alGuardar = null } = {}) {
       lista.append(el("label", { class: "check" }, c, ` ${p.nombre}`));
       return c;
     });
+    cargado = true;
     if (!ps.length) info.textContent = "No apareces asignado a ningún proyecto.";
     else contar();
   }).catch(() => d.cerrar());
   async function guardar(dd) {
+    if (!cargado) { info.textContent = "Espera a que lleguen tus proyectos para guardar."; return; }
     await guardarProyectosOcultos(casillas.filter((c) => !c.checked).map((c) => c.value));
     dd.cerrar();
     const n = mios.ocultos.size;
@@ -2159,9 +2186,25 @@ function buscadorTarea(input, { alElegir, fuente = null }) {
     }
   });
   addEventListener("resize", cerrar);
-  // si el campo desaparece (se cierra el dialogo), su lista tambien
-  new MutationObserver(() => { if (!input.isConnected) { caja.remove(); camposTarea.delete(repintar); } })
-    .observe(document.body, { childList: true, subtree: true });
+  // La lista va fija sobre la pagina: si se desplaza lo de debajo (main, el
+  // cuerpo de un dialogo), se recoloca junto al campo en vez de quedarse
+  // flotando donde estaba. Su propio desplazamiento no cuenta.
+  const alDesplazar = (e) => { if (!caja.hidden && !caja.contains(e.target)) colocar(); };
+  addEventListener("scroll", alDesplazar, true);
+  // si el campo desaparece (se cierra el dialogo), su lista tambien; y se
+  // sueltan el observador y el resize (si no, quedaba uno vivo por campo)
+  let estuvo = input.isConnected;     // el campo puede crearse antes de meterlo en la pagina
+  const obs = new MutationObserver(() => {
+    if (input.isConnected) { estuvo = true; return; }
+    if (!estuvo) return;
+    caja.remove();
+    camposTarea.delete(repintar);
+    obs.disconnect();
+    removeEventListener("resize", cerrar);
+    removeEventListener("scroll", alDesplazar, true);
+    clearTimeout(cierre);
+  });
+  obs.observe(document.body, { childList: true, subtree: true });
   // para quien cambia la fuente por debajo (llegan las tareas del proyecto)
   return { repintar };
 }
@@ -2599,6 +2642,14 @@ function horasDeTexto(texto) {
 }
 const textoEstimado = (h) => `${fmtHoras(h)} h ${h === 1 ? "estimada" : "estimadas"}`;
 
+// Las tareas abiertas de un proyecto, para «Cuelga de»: {tareas, error}. Si no
+// se pueden leer, tareas vacia y el error (sin el, la lista decia que el
+// proyecto no tenia tareas abiertas). Al volver a entrar en el campo se reintenta.
+const padresDe = (pid) => api().tareas_de_proyecto(pid).then(
+  (r) => (Array.isArray(r?.tareas) ? { tareas: r.tareas, error: "" }
+    : { tareas: [], error: `${r?.error || "No se pudieron leer las tareas del proyecto."} Vuelve a entrar en el campo para reintentarlo.` }),
+  () => ({ tareas: [], error: "No se pudieron leer las tareas del proyecto (¿sin conexión?). Vuelve a entrar en el campo para reintentarlo." }));
+
 // La tarea que hay puesta en el formulario de Añadir apunte (o ninguna).
 function tareaDelFormulario() {
   const texto = $("tarea").value.trim();
@@ -2692,6 +2743,9 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
   let pidGente = null;       // de que proyecto es 'gente'
   let pendiente = false, creando = false, errorCrear = "", seq = 0;
   let plantilla = null;      // la plantilla puesta (si queda su * en el titulo, se avisa antes de crear)
+  // el estimado que vale: ninguno si el proyecto no lo admite (el campo sale
+  // apagado, pero podia quedar con un numero de antes o de una plantilla)
+  const estimado = () => (ops && !ops.error && ops.estimable === false ? "" : est.value.trim());
 
   const proyectoSel = () => st.crear.proyectos.find((p) => String(p.id) === proy.value);
   const tipoActual = () => ops?.tipos?.find((t) => t.id === tipoSel) || null;
@@ -2732,7 +2786,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
       el("div", { class: "nt-marcas" },
         el("span", { class: "chip chip-tele", text: asignada() === "yo" ? "👤 Asignada a ti"
           : asignada() ? `👤 Asignada a ${otros().find((x) => x.id === asignada()).nombre}` : "Sin asignar" }),
-        horasDeTexto(est.value) ? el("span", { class: "chip chip-guardia", text: `⏱ ${textoEstimado(horasDeTexto(est.value))}` }) : null,
+        horasDeTexto(estimado()) ? el("span", { class: "chip chip-guardia", text: `⏱ ${textoEstimado(horasDeTexto(estimado()))}` }) : null,
         fav.checked ? el("span", { class: "chip chip-permiso", text: "★ En tus favoritas" }) : null));
     cuenta.textContent = tit.value.length > 200 ? `${tit.value.length} / 255` : "";
     d.botones.crear.disabled = creando || pendiente || !ops || !!ops.error || !!ops.faltan?.length;
@@ -2824,7 +2878,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     if (ya && !(await preguntar("Guardar como plantilla", `Ya tienes una plantilla «${ya.nombre}». ¿La sustituyes por esta?`,
                                 { si: "Sustituir", no: "Cancelar" }))) return;
     const r = await llamar("plantilla_tarea_guardar", { nombre, titulo: tituloLimpio(), proyecto: Number(proy.value),
-      tipo: tipoSel, padre: padreSel, estimado: est.value.trim(), descripcion: desc.value,
+      tipo: tipoSel, padre: padreSel, estimado: estimado(), descripcion: desc.value,
       asignar: asignada() === "yo", favorita: fav.checked });
     if (r.error) { errorCrear = r.error; pintarAvisos(); return; }
     st.crear.plantillas = r.plantillas;
@@ -2854,6 +2908,17 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     return mio === seq ? r : null;
   }
 
+  let errorPadre = "";       // no se pudieron leer las tareas de las que puede colgar
+  function pedirPadres(pid) {
+    tareasProy = null; errorPadre = "";
+    padresDe(pid).then((x) => {
+      if (proy.value !== pid) return;
+      tareasProy = x.tareas; errorPadre = x.error;
+      listaPadre?.repintar();
+      if (padreSel) pintarVista();
+    });
+  }
+
   async function cargarProyecto() {
     const pid = proy.value;
     ops = null; tipoSel = null; tareasProy = null; errorCrear = ""; pendiente = false;
@@ -2872,12 +2937,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     ponerPadre(null);
     pintar();
     // de cual puede colgar: las tareas del proyecto (aparte: tardan mas)
-    api().tareas_de_proyecto(pid).then((r) => r.tareas || [], () => []).then((ts) => {
-      if (proy.value !== pid) return;
-      tareasProy = ts;
-      listaPadre?.repintar();
-      if (padreSel) pintarVista();
-    });
+    pedirPadres(pid);
     const r = await opciones(null);
     if (!r) return;
     ops = r.error ? { error: r.error, tipos: [], faltan: [] } : r;
@@ -2895,7 +2955,8 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     const r = await opciones(id);
     if (!r) return;
     pendiente = false;
-    ops = r.error ? { ...ops, error: r.error } : { ...ops, error: "", faltan: r.faltan, asignable: r.asignable };
+    ops = r.error ? { ...ops, error: r.error }
+      : { ...ops, error: "", faltan: r.faltan, asignable: r.asignable, estimable: r.estimable ?? ops.estimable };
     pintar();
   }
 
@@ -2920,7 +2981,8 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
   const montarListaPadre = () => {
     listaPadre = buscadorTarea(padre, { alElegir: ponerPadre, fuente: () => ({
       titulo: "Tareas abiertas del proyecto", tareas: tareasProy, arbol: true,
-      vacio: (q) => (q ? "Ninguna tarea abierta del proyecto con eso." : "Este proyecto no tiene tareas abiertas.") }) });
+      vacio: (q) => errorPadre || (q ? "Ninguna tarea abierta del proyecto con eso." : "Este proyecto no tiene tareas abiertas.") }) });
+    padre.addEventListener("focus", () => { if (errorPadre) { pedirPadres(proy.value); listaPadre?.repintar(); } });
   };
   // De quien cuelga la elegida, hasta arriba: lo que se vera en ProyectosTIC.
   function ramaDelPadre() {
@@ -2951,7 +3013,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
       tit.focus();
       return;
     }
-    if (est.value.trim() && !horasDeTexto(est.value)) {
+    if (estimado() && !horasDeTexto(estimado())) {
       errorCrear = "El tiempo estimado no vale: escribe las horas (ej. 1 o 1,5).";
       pintarAvisos();
       est.focus();
@@ -2972,7 +3034,7 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     let r;
     try {
       r = await llamar("nueva_tarea_crear", { proyecto: proy.value, titulo: tituloLimpio(), tipo: tipoSel,
-        padre: padreSel ? padreSel.id : null, descripcion: desc.value, estimado: est.value.trim(),
+        padre: padreSel ? padreSel.id : null, descripcion: desc.value, estimado: estimado(),
         asignar: asignada() === "yo", asignado: typeof asignada() === "number" ? asignada() : null,
         favorita: fav.checked });
     } finally {
@@ -2993,7 +3055,9 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
   const cerrarDeVerdad = d.cerrar;
   let preguntando = false;
   d.cerrar = async () => {
-    if (preguntando) return;
+    // mientras se crea no se cierra (como en Modificar): la tarea se crearia
+    // igual y un error de ProyectosTIC se pintaria en un dialogo ya cerrado
+    if (preguntando || creando) return;
     if (desc.value.trim() && desc.value.trim() !== (plantilla?.descripcion || "")) {
       preguntando = true;
       const si = await preguntar("Descartar la tarea", "Has escrito una descripción y la tarea aún no se ha creado.",
@@ -3188,9 +3252,11 @@ function dlgModificarTarea({ tarea = null } = {}) {
     quitar.hidden = !t;
     pintar();
   }
+  let errorPadre = "", pedirPadres = null;   // si no se pudieron leer, y como volver a pedirlas
   const listaPadre = buscadorTarea(padre, { alElegir: ponerPadre, fuente: () => ({
     titulo: "Tareas abiertas del proyecto", tareas: tareasProy, arbol: true,
-    vacio: (q) => (q ? "Ninguna tarea abierta del proyecto con eso." : "No hay otras tareas abiertas en el proyecto.") }) });
+    vacio: (q) => errorPadre || (q ? "Ninguna tarea abierta del proyecto con eso." : "No hay otras tareas abiertas en el proyecto.") }) });
+  padre.addEventListener("focus", () => { if (errorPadre && pedirPadres) { pedirPadres(); listaPadre.repintar(); } });
   // lo escrito sin elegir no vale: o la elegida, o ninguna
   padre.addEventListener("blur", () => setTimeout(() => {
     if (!padre.value.trim()) ponerPadre(null);
@@ -3200,7 +3266,7 @@ function dlgModificarTarea({ tarea = null } = {}) {
 
   async function cargar(id) {
     const mio = ++seq;
-    t0 = null; msg = ""; tareasProy = null; cargandoTarea = true;
+    t0 = null; msg = ""; tareasProy = null; cargandoTarea = true; errorPadre = ""; pedirPadres = null;
     pintar();
     let r;
     try { r = await api().tarea_datos(id); }
@@ -3228,11 +3294,16 @@ function dlgModificarTarea({ tarea = null } = {}) {
     }
     if (r.editable && r.proyecto?.id != null) {
       // de cuales puede colgar: las abiertas de su proyecto, menos ella y las suyas
-      api().tareas_de_proyecto(String(r.proyecto.id)).then((x) => x.tareas || [], () => []).then((ts) => {
-        if (mio !== seq) return;
-        tareasProy = sinSuRama(ts, r.id);
-        listaPadre.repintar();
-      });
+      pedirPadres = () => {
+        tareasProy = null; errorPadre = "";
+        padresDe(String(r.proyecto.id)).then((x) => {
+          if (mio !== seq) return;
+          tareasProy = sinSuRama(x.tareas, r.id);
+          errorPadre = x.error;
+          listaPadre.repintar();
+        });
+      };
+      pedirPadres();
     } else {
       tareasProy = [];
     }
@@ -3369,7 +3440,7 @@ function dlgDuplicarTarea({ tarea = null } = {}) {
   let comprobando = false;   // preguntando por los tipos del arbol
   let padreSel = null, tareasProy = null, nombreTocado = false, cargandoPlan = false;
   let marcha = null;         // al crear: {filas, hechas: Map(origen -> copia), ahora, fallo, parar, activo}
-  let msg = "", seqPlan = 0, seqOps = 0;
+  let msg = "", seqPlan = 0, seqOps = 0, seqTipos = 0;
 
   const proyectoSel = () => st.crear.proyectos.find((p) => String(p.id) === proy.value);
   const raiz = () => plan?.tareas.find((t) => t.id === plan.raiz) || null;
@@ -3491,9 +3562,19 @@ function dlgDuplicarTarea({ tarea = null } = {}) {
     quitar.hidden = !t;
     pintar();
   }
+  let errorPadre = "";       // no se pudieron leer las tareas de las que puede colgar
   const listaPadre = buscadorTarea(padre, { alElegir: ponerPadre, fuente: () => ({
     titulo: "Tareas abiertas del proyecto de destino", tareas: tareasProy, arbol: true,
-    vacio: (q) => (q ? "Ninguna tarea abierta del proyecto con eso." : "Este proyecto no tiene tareas abiertas.") }) });
+    vacio: (q) => errorPadre || (q ? "Ninguna tarea abierta del proyecto con eso." : "Este proyecto no tiene tareas abiertas.") }) });
+  const pedirPadres = (mio, pid) => {
+    tareasProy = null; errorPadre = "";
+    padresDe(pid).then((x) => {
+      if (mio !== seqOps) return;
+      tareasProy = x.tareas; errorPadre = x.error;
+      listaPadre.repintar();
+    });
+  };
+  padre.addEventListener("focus", () => { if (errorPadre) { pedirPadres(seqOps, proy.value); listaPadre.repintar(); } });
   padre.addEventListener("blur", () => setTimeout(() => {
     if (!padre.value.trim()) ponerPadre(null);
     else padre.value = padreSel ? `${padreSel.id} - ${padreSel.nombre}` : "";
@@ -3507,11 +3588,7 @@ function dlgDuplicarTarea({ tarea = null } = {}) {
     const mio = ++seqOps, pid = proy.value;
     ops = null; faltan = new Map(); tareasProy = null; comprobando = true; msg = "";
     ponerPadre(null);
-    api().tareas_de_proyecto(pid).then((x) => x.tareas || [], () => []).then((ts) => {
-      if (mio !== seqOps) return;
-      tareasProy = ts;
-      listaPadre.repintar();
-    });
+    pedirPadres(mio, pid);
     const pedir = async (tipo) => {
       try { return await api().nueva_tarea_opciones(pid, tipo); }
       catch (e) { return { error: `No se pudo preguntar a ProyectosTIC (${(e && e.message) || "sin conexión"}).` }; }
@@ -3525,6 +3602,9 @@ function dlgDuplicarTarea({ tarea = null } = {}) {
   }
 
   async function comprobarTipos(mio = seqOps, pedir = null) {
+    // una comprobacion por vez: la de otra tarea elegida antes no apaga el
+    // «comprobando» de la que sigue preguntando (dejaba duplicar sin saberlo)
+    const mioT = ++seqTipos;
     if (!plan || !ops || ops.error) { comprobando = !ops; pintar(); return; }
     const pid = proy.value;
     pedir = pedir || (async (tipo) => {
@@ -3536,7 +3616,7 @@ function dlgDuplicarTarea({ tarea = null } = {}) {
     const usados = [...new Set(plan.tareas.map((t) => tipoEnDestino(t)?.id).filter((id) => id != null && !faltan.has(id)))];
     for (const id of usados) {
       const r = await pedir(id);
-      if (mio !== seqOps) return;
+      if (mio !== seqOps || mioT !== seqTipos) return;
       if (r.error) { msg = r.error; break; }
       faltan.set(id, r.faltan || []);
     }

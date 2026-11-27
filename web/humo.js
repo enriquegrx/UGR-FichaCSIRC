@@ -1602,6 +1602,25 @@
         tit.value = titulo0; tit.dispatchEvent(new Event("input"));
       } finally { a.tarea_datos = datos; cerrarTodo(); }
     });
+    await prueba("«Cuelga de»: si no se pueden leer las tareas del proyecto lo dice, y al volver a entrar se reintenta", async () => {
+      const a = api(), tdp = a.tareas_de_proyecto;
+      let falla = true;
+      a.tareas_de_proyecto = (pid) => (falla ? Promise.resolve({ error: "No tienes permiso para ver las tareas." }) : tdp(pid));
+      try {
+        dlgModificarTarea({ tarea: { id: 15004, nombre: "Revisión de megafonía" } });
+        ok(await hasta(() => document.querySelector(".mt-ficha")?.textContent.includes("#15004")), "no lee la tarea");
+        const padre = document.querySelector(".nt-padre input");
+        const caja = () => [...document.querySelectorAll(".buscador-tareas")].find((c) => !c.hidden);
+        await espera(200);
+        padre.dispatchEvent(new Event("focus"));
+        ok(await hasta(() => /No tienes permiso/.test(caja()?.textContent || "")), `dice que no hay tareas: ${caja()?.textContent}`);
+        padre.dispatchEvent(new Event("blur"));
+        await espera(300);
+        falla = false;
+        padre.dispatchEvent(new Event("focus"));
+        ok(await hasta(() => caja()?.textContent.includes("15003")), `no reintenta: ${caja()?.textContent}`);
+      } finally { a.tareas_de_proyecto = tdp; cerrarTodo(); }
+    });
     await prueba("INARI: Guardar sin los desplegables cargados no borra lo que había", async () => {
       const a = api(), config = a.inari_config, guardarApi = a.inari_guardar;
       let mandado = null;
@@ -2357,6 +2376,50 @@
         await espera(300);
       }
     });
+    await prueba("a medio cargar: Proyectos visibles no guarda sin la lista, Por completar espera los datos y el PIN no se envía dos veces", async () => {
+      const a = api();
+      // Proyectos visibles: Guardar antes de que lleguen los proyectos no los deja todos a la vista
+      const proyectosApi = a.proyectos, ocultosGuardar = a.proyectos_ocultos_guardar;
+      let guardados = null;
+      a.proyectos = (...x) => new Promise((r) => setTimeout(() => r(proyectosApi(...x)), 400));
+      a.proyectos_ocultos_guardar = (l) => { guardados = l; return ocultosGuardar(l); };
+      try {
+        dlgProyectosVisibles();
+        botonDlg("Guardar");
+        await espera(100);
+        ok(guardados === null && dlg(), `guarda sin la lista: ${JSON.stringify(guardados)}`);
+        ok(await hasta(() => dlg().querySelectorAll(".pv-lista input").length), "no llega la lista");
+      } finally { a.proyectos = proyectosApi; a.proyectos_ocultos_guardar = ocultosGuardar; cerrarTodo(); }
+      // Por completar: las pastillas antes de que llegue la lista no dan error
+      const n = lineas.length;
+      $("b-pend").click();
+      const p = $("estadisticas");
+      const pastillas = () => [...p.querySelectorAll(".pend-modo button")];
+      pastillas()[1].click();
+      pastillas()[0].click();
+      ok(await hasta(() => p.querySelector(".pend-dia")), "no se ve la lista");
+      ok(!lineas.slice(n).some((l) => l.startsWith("FALLO error") || l.startsWith("FALLO promesa")),
+         "pulsar una pastilla antes de que llegue la lista da error");
+      $("b-pend").click();
+      ok(await hasta(() => $("estadisticas").hidden), "no vuelve a las fichas");
+      // PIN: Intro dos veces mientras se guarda lo envía una sola vez
+      const pinFijar = a.pin_fijar, pinAntes = st.ini?.pin;
+      let veces = 0;
+      a.pin_fijar = () => { veces++; return new Promise((r) => setTimeout(() => r({ ok: true }), 300)); };
+      try {
+        dlgSugerirPin();
+        const [nuevo, repetido] = dlg().querySelectorAll("input[type=password]");
+        nuevo.value = repetido.value = "1234";
+        for (let i = 0; i < 2; i++) repetido.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        ok(await hasta(() => !dlg()), "no activa el PIN");
+        ok(veces === 1, `Intro dos veces envía el PIN ${veces} veces`);
+      } finally {
+        a.pin_fijar = pinFijar;
+        if (st.ini) st.ini.pin = pinAntes;
+        vigilarInactividad();
+        cerrarTodo();
+      }
+    });
     await prueba("sin errores de JS por el camino", async () => {
       ok(!lineas.some((l) => l.startsWith("FALLO error") || l.startsWith("FALLO promesa")), "hubo errores");
     });
@@ -2380,6 +2443,35 @@
         if (i === 0) ok(c.querySelector(".nota-local")?.textContent.includes("solo en este equipo"), "bienvenida sin aviso local");
         if (i >= 1 && i <= 4) ok(c.querySelector(".chip-local"), `paso ${i + 1} sin «Solo en este equipo»`);
       }
+    });
+    await prueba("asistente: doble «Siguiente» avanza un paso, lo probado es lo que se probó y vale la lista del último proyecto", async () => {
+      W.paso = 1; mostrar(); await espera(100);
+      const url = $("c-url"), key = $("c-key");
+      url.value = "https://op.example"; url.dispatchEvent(new Event("input"));
+      key.value = "clave"; key.dispatchEvent(new Event("input"));
+      $("b-siguiente").click(); $("b-siguiente").click();
+      ok(await hasta(() => W.paso !== 1), "no avanza");
+      await espera(400);
+      ok(W.paso === 2, `el doble clic salta al paso ${W.paso + 1}`);
+      // probar y, mientras, corregir la clave: lo corregido no queda como probado
+      W.paso = 1; mostrar(); await espera(100);
+      [...document.querySelectorAll("#contenido button")].find((b) => b.textContent === "Probar conexión").click();
+      $("c-key").value = "otra"; $("c-key").dispatchEvent(new Event("input"));
+      ok(await hasta(() => /correcta/.test($("c-msg").textContent)), "no prueba la conexión");
+      ok(W.probada !== `${W.d.url}|${W.d.key}`, "da por probada una clave que no se probó");
+      // paso Tareas: si se cambia de proyecto antes de que llegue la lista, vale la del último
+      const a = api(), tareasApi = a.cfg_tareas;
+      a.cfg_tareas = (u, k, pid) => (String(pid) === "1"
+        ? new Promise((r) => setTimeout(() => r({ tareas: [{ id: 1, nombre: "De Sistemas" }] }), 400)) : tareasApi(u, k, pid));
+      try {
+        W.paso = 3; mostrar();
+        const proy = document.querySelector("#contenido select");
+        ok(await hasta(() => proy.options.length > 2), "no carga los proyectos");
+        proy.value = "1"; proy.dispatchEvent(new Event("change"));
+        proy.value = "2"; proy.dispatchEvent(new Event("change"));
+        await espera(700);
+        ok(!W.tareas.some((t) => t.nombre === "De Sistemas"), "se queda la lista del primer proyecto");
+      } finally { a.cfg_tareas = tareasApi; }
     });
     apuntar("HUMO-FIN");
   }
