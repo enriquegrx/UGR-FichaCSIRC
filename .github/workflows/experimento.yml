@@ -1,7 +1,9 @@
 name: Version candidata
 
-# SOLO para las ramas de prueba (experimento/... y mejoras/...): construye lo MISMO que
-# publicaria release.yml (instalador de Windows y .dmg de macOS) y lo deja como
+# SOLO para las ramas de prueba (experimento/... y mejoras/...): construye la
+# version 3.x de Python, lo que publicaba release.yml hasta la 3.2.2 (instalador
+# de Windows con PyInstaller + Inno Setup, .dmg de macOS y .deb/AppImage de
+# Linux; desde la 4.0 release.yml publica la version Rust), y lo deja como
 # ARTEFACTO descargable en la pagina del run (Actions > run > Artifacts).
 # No crea release ni etiqueta: no llega a nadie y el actualizador no lo ve.
 # Sirve para instalarlo a mano y probar la experiencia real antes de publicar.
@@ -37,7 +39,8 @@ jobs:
       - name: Ejecutar tests
         run: python -m unittest discover -s tests -t . -v
 
-      # Mismas opciones que release.yml (ver alli el porque de --onedir).
+      # Mismas opciones que build_exe.bat. El porque de --onedir (nunca --onefile:
+      # "Failed to load Python DLL") esta en CONTEXTO_DESARROLLO.md, v2.6.4.
       - name: Construir FichaCSIRC (carpeta)
         run: >
           pyinstaller --noconfirm --clean --onedir --windowed --noupx
@@ -154,8 +157,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Sin tests en macOS a proposito: ya corren en el job de Windows (ver
-      # release.yml). build_macos.sh instala sus dependencias en un venv.
+      # Sin tests en macOS a proposito: ya corren en el job de Windows de arriba
+      # (los de GUI con Tk se colgaban en el Mac Intel: CONTEXTO_DESARROLLO.md,
+      # v2.9.1). build_macos.sh instala sus dependencias en un venv.
       - name: Construir app y .dmg
         run: ARCH_LABEL=${{ matrix.arch }} ./build_macos.sh
 

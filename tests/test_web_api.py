@@ -2190,9 +2190,8 @@ class TestFicherosWeb(unittest.TestCase):
             self.assertNotIn("innerHTML", codigo, fichero)
             self.assertNotIn("insertAdjacentHTML", codigo, fichero)
 
-    def test_la_api_expone_lo_que_usa_el_js(self):
-        # Un nombre mal escrito en el JS solo fallaria al pulsar ese boton.
-        import re
+    def _metodos_js(self):
+        """Los metodos de la Api que llama la interfaz (llamar("x") y api().x()."""
         usados = set()
         for fichero in ("comun.js", "app.js", "dialogos.js", "configurar.js", "aviso.js"):
             with open(os.path.join(self.RAIZ, fichero), encoding="utf-8") as f:
@@ -2200,20 +2199,124 @@ class TestFicherosWeb(unittest.TestCase):
             usados |= set(re.findall(r'llamar\("(\w+)"', codigo))
             usados |= set(re.findall(r'api\(\)\.(\w+)\(', codigo))
         self.assertGreater(len(usados), 30)
-        for metodo in usados:
+        return usados
+
+    def test_la_api_expone_lo_que_usa_el_js(self):
+        # Un nombre mal escrito en el JS solo fallaria al pulsar ese boton.
+        for metodo in self._metodos_js():
             self.assertTrue(callable(getattr(web.Api, metodo, None)), metodo)
             self.assertFalse(metodo.startswith("_"), metodo)
 
+    @staticmethod
+    def _ramas_api_rs():
+        """{metodo: llama a exigir_desbloqueo} del match del comando `api` de
+        tauri/src/api.rs (las ramas van a 8 espacios: `"x" => ...` o `"x" | "y" =>`)."""
+        ruta = os.path.join(os.path.dirname(TestFicherosWeb.RAIZ), "tauri", "src", "api.rs")
+        with open(ruta, encoding="utf-8") as f:
+            codigo = f.read()
+        ini = codigo.index("match metodo.as_str() {", codigo.index("pub async fn api("))
+        cuerpo = codigo[ini:codigo.index("otro => Err(", ini)]
+        marcas = list(re.finditer(r'^ {8}("\w+"(?: \| "\w+")*) =>', cuerpo, re.M))
+        ramas = {}
+        for k, m in enumerate(marcas):
+            fin = marcas[k + 1].start() if k + 1 < len(marcas) else len(cuerpo)
+            for nombre in re.findall(r'"(\w+)"', m.group(1)):
+                ramas[nombre] = "exigir_desbloqueo" in cuerpo[m.end():fin]
+        return ramas
+
+    def test_api_rs_atiende_lo_que_usa_el_js(self):
+        # La 4.0 responde con el match de api.rs: un metodo que falte ahi solo da
+        # «Funcion desconocida» al pulsar el boton (la demo y Python no lo ven).
+        ramas = self._ramas_api_rs()
+        self.assertGreater(len(ramas), 100)
+        faltan = sorted(self._metodos_js() - set(ramas))
+        self.assertEqual(faltan, [], "faltan en el match de tauri/src/api.rs")
+
+    # Las ramas de api.rs que hoy responden SIN pedir el PIN (exigir_desbloqueo).
+    # Si una rama nueva no lo pide, este test obliga a decidirlo y anotarla aqui.
+    SIN_PIN_RUST = {
+        "abrir_aplicaciones", "abrir_exportacion", "abrir_github", "abrir_pagina_actualizacion",
+        "actividades", "ajustes_dias", "aviso_aplicaciones", "aviso_datos", "aviso_mes_visto",
+        "aviso_responder", "aviso_semana_visto", "avisos_local_no", "bandeja_estado",
+        "bandeja_habituales", "bandeja_pendientes", "cerrar", "cfg_probar", "cfg_proyectos",
+        "cfg_tareas", "cfg_validar_jornada", "comprobar_actualizacion", "deshacer_estado",
+        "duracion", "guardar_paneles", "guardar_pestana_tareas", "guardar_tema", "guardar_vista",
+        "guardar_zoom", "inari_config", "instalar_actualizacion", "no_avisar_local", "novedades",
+        "paneles", "permisos_anio_no", "pestana_tareas", "pin_auto", "pin_bloquear",
+        "pin_comprobar", "pin_estado", "pin_no_sugerir", "pin_olvidado", "plantillas",
+        "propuesta_permisos_anio", "proyectos_desplegados", "proyectos_ocultos",
+        "recordatorio_estado", "recordatorio_ofrecido", "tareas", "tareas_local", "tecnologia",
+        "teletrabajo_lleno", "tema", "usuario", "vista", "volver_a_avisar_local", "zoom",
+    }
+
+    def test_api_rs_las_ramas_sin_pin_son_las_de_la_lista(self):
+        ramas = self._ramas_api_rs()
+        sin_pin = {n for n, pide in ramas.items() if not pide}
+        self.assertEqual(sorted(sin_pin - self.SIN_PIN_RUST), [],
+                         "ramas nuevas de api.rs sin exigir_desbloqueo: pedir el PIN o anotarlas")
+        self.assertEqual(sorted(self.SIN_PIN_RUST - sin_pin), [],
+                         "ya piden el PIN (o no existen): quitarlas de SIN_PIN_RUST")
+        # lo que sin PIN daria los datos de la persona
+        for metodo in ("inicio", "semana", "mes", "cfg_cargar", "cfg_guardar", "anadir",
+                       "eliminar", "exportar_csv", "exportar_config", "diagnostico"):
+            self.assertTrue(ramas[metodo], metodo)
+
+    @staticmethod
+    def _claves_objeto(codigo, inicio):
+        """Las claves de primer nivel del objeto literal de JS que empieza justo
+        despues de `inicio` (salta cadenas, plantillas y comentarios //)."""
+        i = codigo.index(inicio) + len(inicio)
+        prof, claves, n, esperando = 1, set(), len(codigo), True
+        while i < n and prof > 0:
+            c = codigo[i]
+            if c in "\"'`":
+                i, sub = i + 1, 0
+                while i < n:
+                    if codigo[i] == "\\":
+                        i += 2
+                        continue
+                    if c == "`" and codigo.startswith("${", i):
+                        sub, i = sub + 1, i + 2
+                        continue
+                    if c == "`" and sub and codigo[i] == "}":
+                        sub, i = sub - 1, i + 1
+                        continue
+                    if codigo[i] == c and not sub:
+                        break
+                    i += 1
+                i, esperando = i + 1, False
+                continue
+            if codigo.startswith("//", i):
+                i = codigo.index("\n", i)
+                continue
+            if c in "{([":
+                prof += 1
+            elif c in "})]":
+                prof -= 1
+            elif c == "," and prof == 1:
+                esperando = True
+            elif prof == 1 and esperando and not c.isspace():
+                m = re.match(r"(\w+)\s*:", codigo[i:])
+                if m:
+                    claves.add(m.group(1))
+                    i += m.end()
+                    esperando = False
+                    continue
+                esperando = False
+            i += 1
+        return claves
+
     def test_la_demo_imita_toda_la_api_que_usa_el_js(self):
-        import re
+        # Solo cuentan las claves del objeto de la api (window.pywebview.api y su
+        # Object.assign), no una clave de datos que se llame igual que un metodo.
         with open(os.path.join(self.RAIZ, "demo.js"), encoding="utf-8") as f:
             demo = f.read()
-        for fichero in ("comun.js", "app.js", "dialogos.js", "configurar.js", "aviso.js"):
-            with open(os.path.join(self.RAIZ, fichero), encoding="utf-8") as f:
-                codigo = f.read()
-            for metodo in set(re.findall(r'llamar\("(\w+)"', codigo)) | set(
-                    re.findall(r'api\(\)\.(\w+)\(', codigo)):
-                self.assertRegex(demo, rf"\b{metodo}:", f"{metodo} falta en demo.js")
+        api = (self._claves_objeto(demo, "window.pywebview = { api: {")
+               | self._claves_objeto(demo, "Object.assign(window.pywebview.api, {"))
+        self.assertGreater(len(api), 100)
+        self.assertNotIn("nombre", api)      # clave de datos, no de la api
+        faltan = sorted(self._metodos_js() - api)
+        self.assertEqual(faltan, [], "faltan en la api de demo.js")
 
 
 if __name__ == "__main__":
