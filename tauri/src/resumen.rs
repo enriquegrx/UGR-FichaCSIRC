@@ -100,7 +100,7 @@ pub async fn pintar_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32) -> Value {
     let acts = reglas.actividades_de_permiso();
     let h = hoy();
     let semanas = semanas_de(anio, mes);
-    let (mut reg, mut obj, mut obj_hoy, mut fallos) = (0.0, 0.0, 0.0, 0);
+    let (mut reg, mut obj, mut obj_hoy, mut reg_hoy, mut fallos) = (0.0, 0.0, 0.0, 0.0, 0);
     let filas: Vec<Value> = {
         let cache = candado(&e.cache);
         semanas.iter().map(|l| {
@@ -120,13 +120,15 @@ pub async fn pintar_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32) -> Value {
                     obj += o;
                     if d <= h {
                         obj_hoy += o;
+                        reg_hoy += t["reg"].as_f64().unwrap_or(0.0);
                     }
                 }
                 t
             }).collect())
         }).collect()
     };
-    let al_dia = reg >= obj_hoy - 0.001;
+    // lo ya imputado en dias que vienen (unas vacaciones) no tapa lo que falta hoy
+    let al_dia = reg_hoy >= obj_hoy - 0.001;
     let total_dias = semanas.len() * 5;
     let error = candado(&e.error).clone();
     let detalle = match (fallos, error) {
@@ -138,7 +140,7 @@ pub async fn pintar_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32) -> Value {
         "anio": anio, "mes": mes,
         "total": format!("{} / {}", fmt_horas(reg), fmt_horas(obj)),
         "al_dia": al_dia,
-        "estado": if al_dia { "Al día ✔".to_string() } else { format!("Te faltan {}", fmt_horas(obj_hoy - reg)) },
+        "estado": if al_dia { "Al día ✔".to_string() } else { format!("Te faltan {}", fmt_horas(obj_hoy - reg_hoy)) },
         "frac": redondear(if obj > 0.0 { (reg / obj).clamp(0.0, 1.0) } else { 0.0 }, 3),
         "conexion": if fallos >= total_dias { "error" } else if fallos > 0 { "warn" } else { "ok" },
         "conexion_detalle": detalle,

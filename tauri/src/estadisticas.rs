@@ -64,6 +64,7 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
     }
     let acts = reglas.actividades_de_permiso();
     let (mut obj_total, mut reg_hoy, mut exceso, mut faltan, mut permisos) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut reg_finde = 0.0;
     let mut obj_periodo = 0.0;
     let mut lista_incompletos: Vec<Value> = Vec::new();
     let (mut dias_lab, mut incompletos, mut racha, mut tele, mut guardias) = (0, 0, 0, 0, 0);
@@ -74,6 +75,10 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
         let ap = por_dia.get(&iso).cloned().unwrap_or_default();
         let reg = horas_dia(&ap);
         reg_mes[d.month() as usize] += reg;
+        if d.weekday().num_days_from_monday() >= 5 && d <= hoy {
+            // sabado o domingo ya pasado: lo puesto para compensar cuenta para "Al dia"
+            reg_finde += reg;
+        }
         // objetivo del periodo entero (tambien lo que queda por venir)
         if d.weekday().num_days_from_monday() < 5 && !(con_inari && reglas.es_teletrabajo(&iso)) {
             obj_periodo += reglas.objetivo_dia(d, Some(&ap), &acts);
@@ -145,12 +150,15 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
     }
     permisos += aps.iter().filter(|a| acts.contains(&a.actividad.trim().to_lowercase())).map(|a| a.horas).sum::<f64>();
     // "Como va" (lo que era el Resumen del mes)
-    let al_dia = total >= obj_total - 0.001;
+    // "Al dia" compara lo puesto hasta hoy (no lo ya imputado en dias que vienen,
+    // como unas vacaciones) con el objetivo hasta hoy, como la 3.x
+    let puesto = reg_hoy + reg_finde;
+    let al_dia = puesto >= obj_total - 0.001;
     let frac = if obj_periodo > 0.0 { (total / obj_periodo).clamp(0.0, 1.0) } else { 0.0 };
     json!({
         "como_va": {"al_dia": al_dia, "objetivo_hoy": fmt_horas(obj_total), "objetivo_periodo": fmt_horas(obj_periodo),
                     "frac": crate::reglas::redondear(frac, 3),
-                    "estado": if al_dia { "Al día ✔".to_string() } else { format!("Te faltan {} para estar al día", fmt_horas(obj_total - total)) },
+                    "estado": if al_dia { "Al día ✔".to_string() } else { format!("Te faltan {} para estar al día", fmt_horas(obj_total - puesto)) },
                     "incompletos": lista_incompletos},
         "periodo": periodo, "titulo": titulo, "desde": desde.to_string(), "hasta": hasta.to_string(),
         "total": fmt_horas(total),
@@ -228,6 +236,23 @@ mod tests {
         assert_eq!(r["exceso"], "0h");
         assert_eq!(r["como_va"]["al_dia"], true);
         assert_eq!(r["como_va"]["estado"], "Al día ✔");
+    }
+
+    /// Lo ya imputado en dias que vienen (unas vacaciones) no tapa lo que
+    /// falta hasta hoy; un sabado ya pasado si cuenta (como en la 3.x).
+    #[test]
+    fn al_dia_no_cuenta_los_dias_que_vienen() {
+        let reglas = Reglas::desde(&Cfg(json!({"jornada_invierno": 7, "desayuno": 0}).as_object().unwrap().clone()));
+        // hoy martes 10/11/2026: lunes y martes sin fichar; vacaciones del 16 al 20 ya imputadas
+        let hoy = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let mut aps: Vec<Apunte> = (2..=6).map(|d| ap(&format!("2026-11-{d:02}"), "10", 7.0)).collect();
+        aps.extend((16..=20).map(|d| ap(&format!("2026-11-{d}"), "50", 7.0)));
+        let r = calcular(&reglas, &aps, "mes", hoy, hoy, false);
+        assert_eq!(r["como_va"]["al_dia"], false, "{r}");
+        assert_eq!(r["como_va"]["estado"], "Te faltan 14h para estar al día");
+        // 14 h puestas un sabado ya pasado lo compensan
+        aps.push(ap("2026-11-07", "10", 14.0));
+        assert_eq!(calcular(&reglas, &aps, "mes", hoy, hoy, false)["como_va"]["al_dia"], true);
     }
 
     #[test]
