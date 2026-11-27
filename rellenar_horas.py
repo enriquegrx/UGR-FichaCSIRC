@@ -556,18 +556,57 @@ def _actividad_href(wp_id, nombre):
 
     Si la consulta FALLA se propaga el error: antes se tragaba y el apunte se
     creaba igualmente sin actividad, asi que OpenProject le ponia la de por
-    defecto y el usuario no se enteraba de que se habia imputado con otra."""
+    defecto y el usuario no se enteraba de que se habia imputado con otra.
+    Por parte del nombre solo vale si casa con UNA: con "soporte" entre
+    "Soporte remoto" y "Soporte presencial" no se elige una al azar."""
     acts = _actividades_disponibles(wp_id)
+    buscado = str(nombre).lower()
     for name, href in acts.items():
-        if name.lower() == str(nombre).lower():
+        if name.lower() == buscado:
             return href
-    for name, href in acts.items():
-        if str(nombre).lower() in name.lower():
-            return href
-    return None
+    parciales = [href for name, href in acts.items() if buscado in name.lower()]
+    return parciales[0] if len(parciales) == 1 else None
+
+
+class ActividadNoDisponible(RuntimeError):
+    """La actividad pedida no existe (o no es la unica que encaja) en la tarea."""
+
+
+def _href_o_error(wp_id, actividad, que):
+    href = _actividad_href(wp_id, actividad)
+    if not href:
+        LOG.warning("La actividad %r no existe en wp=%s", actividad, wp_id)
+        raise ActividadNoDisponible(
+            f"La actividad «{actividad}» no está disponible en esa tarea: elige otra "
+            f"({que}).")
+    return href
+
+
+def _escribir(metodo, path, **kw):
+    """POST/PATCH/DELETE de un apunte con los mismos textos que las lecturas:
+    antes un corte o un tiempo agotado llegaba en crudo ("HTTPSConnectionPool
+    ... Read timed out") y un 401 como "Error 401: {...}". Con tiempo agotado
+    el cambio PUEDE haberse hecho: se dice, para no repetirlo a ciegas."""
+    try:
+        r = getattr(requests, metodo.lower())(f"{BASE_URL}{path}", headers=_auth(), timeout=30, **kw)
+    except requests.Timeout as e:
+        LOG.warning("%s %s: tiempo agotado: %s", metodo, path, e)
+        raise RuntimeError("ProyectosTIC no ha contestado a tiempo y no se sabe si el cambio "
+                           "llegó a hacerse: recarga (F5) antes de repetirlo.") from e
+    except requests.ConnectionError as e:
+        LOG.warning("%s %s: sin conexion: %s", metodo, path, e)
+        raise RuntimeError("Se ha perdido la conexión con ProyectosTIC (mira la red o la VPN). "
+                           "Recarga (F5) antes de repetir, por si llegó a hacerse.") from e
+    if r.status_code == 401:
+        raise RuntimeError("Acceso denegado (401): la API key no es válida o ha caducado. "
+                           + _msg_configurar())
+    return r
 
 
 def crear_entrada(fecha_iso, wp_id, horas, comentario, actividad):
+    """Crea el apunte. Si la actividad no existe en la tarea NO se crea
+    (ActividadNoDisponible): antes se creaba sin ella, OpenProject le ponia la
+    de por defecto y la app decia "creado" como si nada."""
     payload = {
         "hours": _iso_dur(horas),
         "spentOn": fecha_iso,
@@ -575,14 +614,8 @@ def crear_entrada(fecha_iso, wp_id, horas, comentario, actividad):
         "_links": {"workPackage": {"href": f"/api/v3/work_packages/{wp_id}"}},
     }
     if actividad:
-        href = _actividad_href(wp_id, actividad)
-        if href:
-            payload["_links"]["activity"] = {"href": href}
-        else:
-            LOG.warning("La actividad %r no existe en wp=%s: se usa la de por defecto",
-                        actividad, wp_id)
-    r = requests.post(f"{BASE_URL}/api/v3/time_entries",
-                      headers=_auth(), json=payload, timeout=30)
+        payload["_links"]["activity"] = {"href": _href_o_error(wp_id, actividad, "no se ha imputado nada")}
+    r = _escribir("POST", "/api/v3/time_entries", json=payload)
     if r.status_code not in (200, 201):
         LOG.error("Crear apunte fallo %s: %s", r.status_code, r.text[:200])
         raise RuntimeError(f"Error {r.status_code}: {r.text[:200]}")
@@ -595,17 +628,17 @@ def crear_entrada(fecha_iso, wp_id, horas, comentario, actividad):
 
 
 def actualizar_entrada(entry_id, horas, comentario, actividad=None, wp_id=None):
-    """Edita horas/comentario (y actividad si se puede resolver) de un apunte."""
+    """Edita horas/comentario (y la actividad, si se pasa) de un apunte. Para
+    no tocar la actividad, actividad=None. Si la pedida no existe en la tarea,
+    no se cambia nada (ActividadNoDisponible): antes se guardaban las horas y
+    la actividad se quedaba como estaba, sin decirlo."""
     payload = {
         "hours": _iso_dur(horas),
         "comment": {"raw": comentario or ""},
     }
     if actividad and wp_id:
-        href = _actividad_href(wp_id, actividad)
-        if href:
-            payload["_links"] = {"activity": {"href": href}}
-    r = requests.patch(f"{BASE_URL}/api/v3/time_entries/{entry_id}",
-                       headers=_auth(), json=payload, timeout=30)
+        payload["_links"] = {"activity": {"href": _href_o_error(wp_id, actividad, "no se ha cambiado el apunte")}}
+    r = _escribir("PATCH", f"/api/v3/time_entries/{entry_id}", json=payload)
     if r.status_code not in (200, 201):
         LOG.error("Actualizar apunte %s fallo %s: %s",
                   entry_id, r.status_code, r.text[:200])
@@ -614,8 +647,7 @@ def actualizar_entrada(entry_id, horas, comentario, actividad=None, wp_id=None):
 
 
 def eliminar_entrada(entry_id):
-    r = requests.delete(f"{BASE_URL}/api/v3/time_entries/{entry_id}",
-                        headers=_auth(), timeout=30)
+    r = _escribir("DELETE", f"/api/v3/time_entries/{entry_id}")
     if r.status_code not in (200, 204):
         LOG.error("Eliminar apunte %s fallo %s: %s",
                   entry_id, r.status_code, r.text[:200])

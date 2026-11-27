@@ -195,6 +195,10 @@ class TestApi(unittest.TestCase):
         self.assertEqual(core._actividad_href(1, "soporte"), "/href/s")     # exacta
         self.assertEqual(core._actividad_href(1, "gestión"), "/href/g")    # parcial
         self.assertIsNone(core._actividad_href(1, "inexistente"))
+        # por parte del nombre, solo si casa con una
+        core._ACT_CACHE = {"2": {"Soporte remoto": "/r", "Soporte presencial": "/p"}}
+        self.assertIsNone(core._actividad_href(2, "soporte"))
+        self.assertEqual(core._actividad_href(2, "remoto"), "/r")
 
     def test_actividades_cache_por_wp(self):
         """Cada work package cachea SUS actividades (no se comparten)."""
@@ -231,12 +235,21 @@ class TestApi(unittest.TestCase):
                          {"href": "/api/v3/time_entries/activities/2"})
 
     def test_crear_entrada_sin_actividad_resuelta(self):
-        resp = mock.Mock(status_code=201)
+        # Antes se creaba sin actividad (el servidor ponia la suya) y la app
+        # decia "creado": ahora no se crea y se dice por que.
         with mock.patch.object(core, "_actividad_href", return_value=None), \
-             mock.patch.object(core.requests, "post", return_value=resp) as m_post:
-            core.crear_entrada("2026-07-01", 123, 1, "", "loquesea")
-        payload = m_post.call_args.kwargs["json"]
-        self.assertNotIn("activity", payload["_links"])  # el servidor pone la suya
+             mock.patch.object(core.requests, "post") as m_post:
+            with self.assertRaises(core.ActividadNoDisponible) as ctx:
+                core.crear_entrada("2026-07-01", 123, 1, "", "loquesea")
+        m_post.assert_not_called()
+        self.assertIn("«loquesea» no está disponible", str(ctx.exception))
+
+    def test_actualizar_entrada_sin_actividad_resuelta(self):
+        with mock.patch.object(core, "_actividad_href", return_value=None), \
+             mock.patch.object(core.requests, "patch") as m_patch:
+            with self.assertRaises(core.ActividadNoDisponible):
+                core.actualizar_entrada(9, 4, "", "loquesea", 123)
+        m_patch.assert_not_called()
 
     def test_crear_entrada_error(self):
         resp = mock.Mock(status_code=422, text="datos malos")
@@ -245,6 +258,26 @@ class TestApi(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 core.crear_entrada("2026-07-01", 123, 1, "", None)
         self.assertIn("422", str(ctx.exception))
+
+    def test_errores_de_red_al_escribir_con_texto_claro(self):
+        """Antes llegaba "HTTPSConnectionPool(...): Read timed out" en crudo, sin
+        avisar de que el apunte podia haberse creado; y un 401 como "Error 401"."""
+        with mock.patch.object(core.requests, "post",
+                               side_effect=core.requests.ReadTimeout("HTTPSConnectionPool: Read timed out")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.crear_entrada("2026-07-01", 123, 1, "", None)
+        self.assertIn("no se sabe si el cambio llegó a hacerse", str(ctx.exception))
+        self.assertNotIn("HTTPSConnectionPool", str(ctx.exception))
+        with mock.patch.object(core.requests, "delete",
+                               side_effect=core.requests.ConnectionError("Max retries")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.eliminar_entrada(9)
+        self.assertIn("conexión con ProyectosTIC", str(ctx.exception))
+        with mock.patch.object(core.requests, "patch",
+                               return_value=mock.Mock(status_code=401, text='{"_type":"Error"}')):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.actualizar_entrada(9, 1, "")
+        self.assertIn("API key no es válida", str(ctx.exception))
 
     def test_eliminar_entrada(self):
         with mock.patch.object(core.requests, "delete",

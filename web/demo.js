@@ -702,9 +702,6 @@
       plantillas.splice(plantillas.findIndex((p) => p.nombre === n), 1);
       return window.pywebview.api.plantillas();
     },
-    resumen_mes: (a, m) => espera({ titulo: `Mes ${m}/${a}`, registrado: "98h", objetivo_hoy: "104h",
-      objetivo_mes: "147h", al_dia: false, estado: "Te faltan 6h para estar al día", frac: 0.66,
-      teletrabajo: "", incompletos: [{ iso: d(2), dia: `Miércoles ${d(2).slice(8)}/${d(2).slice(5, 7)}`, horas: "1h / 7h" }] }),
     exportar_csv: () => espera({ ruta: "C:\\Users\\demo\\horas.csv", n: 4, total: "11,5h" }),
     abrir_exportacion: () => espera({ ok: true }),
     festivos: (n, a, l, u) => espera([n && { iso: "2026-12-08", fecha: "08/12/2026", nombre: "La Inmaculada" },
