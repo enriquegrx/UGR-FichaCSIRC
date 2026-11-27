@@ -7,7 +7,7 @@
 use crate::api::{candado, Estado, VERSION};
 use crate::config::{self, Cfg};
 use crate::openproject::Cliente;
-use crate::reglas::{fmt_horas, Reglas, DIAS_ES};
+use crate::reglas::{fmt_horas, Apunte, Reglas, DIAS_ES};
 use crate::modo;
 use crate::resumen;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
@@ -81,11 +81,13 @@ pub async fn comprobar_actualizacion(e: &Estado, cfg: &Cfg, forzar: bool) -> Val
     let tag = datos["tag_name"].as_str().unwrap_or("");
     match (version_tupla(tag), version_tupla(VERSION)) {
         (Some(nueva), Some(actual)) if nueva > actual => {
-            *candado(&e.pagina_actualizacion) = datos["html_url"].as_str().map(String::from);
+            // solo paginas e instaladores de las releases de la app (como la 3.x)
+            *candado(&e.pagina_actualizacion) = datos["html_url"].as_str().filter(|u| es_pagina_de_la_app(u)).map(String::from);
             // en produccion (Windows), el instalador de la release; en pruebas, la pagina
             let instalador = datos["assets"].as_array().and_then(|a| a.iter()
                 .find(|x| x["name"].as_str() == Some(modo::INSTALADOR_WINDOWS))
                 .and_then(|x| x["browser_download_url"].as_str().map(String::from)))
+                .filter(|u| es_instalador_de_la_app(u))
                 .filter(|_| modo::PRODUCCION && cfg!(windows));
             let puede = instalador.is_some();
             *candado(&e.instalador) = instalador.map(|u| (tag.trim_start_matches('v').to_string(), u));
@@ -96,15 +98,48 @@ pub async fn comprobar_actualizacion(e: &Estado, cfg: &Cfg, forzar: bool) -> Val
     }
 }
 
+/// Una pagina de las releases de la app en GitHub (nada de otros sitios ni
+/// esquemas: se abre con el programa que el sistema tenga para ella).
+fn es_pagina_de_la_app(url: &str) -> bool {
+    resto_tras(url, &format!("https://github.com/{GITHUB_REPO}/"))
+        .is_some_and(|resto| !resto.contains("..") && !resto.contains('@') && !resto.contains('\\'))
+}
+
+/// El instalador de una release de la app en GitHub.
+fn es_instalador_de_la_app(url: &str) -> bool {
+    resto_tras(url, &format!("https://github.com/{GITHUB_REPO}/releases/download/"))
+        .is_some_and(|resto| !resto.contains("..") && !resto.contains('\\')
+            && resto.ends_with(&format!("/{}", modo::INSTALADOR_WINDOWS)))
+}
+
+/// Lo que sigue a 'prefijo' en 'url' (sin mirar mayusculas: en GitHub da
+/// igual como se escriban el usuario y el repositorio).
+fn resto_tras<'a>(url: &'a str, prefijo: &str) -> Option<&'a str> {
+    let cabeza = url.get(..prefijo.len())?;
+    cabeza.eq_ignore_ascii_case(prefijo).then(|| &url[prefijo.len()..])
+}
+
+/// Argumentos del instalador al actualizar desde la app. /UPDATE: el
+/// instalador de Tauri no desinstala antes la version anterior (con ella se
+/// iria el valor de "Iniciar con Windows") y conserva los accesos.
+pub const ARGS_INSTALADOR: [&str; 1] = ["/UPDATE"];
+
 /// Descarga el instalador de la version nueva y lo lanza. La app sigue
 /// abierta: el instalador la cierra al instalar (si se cancela, sigue ahi).
 pub async fn instalar_actualizacion(e: &Estado) -> Value {
     let Some((version, url)) = candado(&e.instalador).clone() else {
         return json!({"error": "No hay ninguna actualización preparada.", "pagina": true});
     };
+    if !es_instalador_de_la_app(&url) {
+        return json!({"error": "El instalador no viene de las versiones de FichaCSIRC en GitHub.", "pagina": true});
+    }
     let ruta = std::env::temp_dir().join(format!("FichaCSIRC-Instalador-{version}.exe"));
     let descarga = async {
-        let http = reqwest::Client::builder().user_agent("FichaCSIRC").build().map_err(|x| x.to_string())?;
+        // sin limite, una conexion colgada a media descarga no acabaria nunca
+        let http = reqwest::Client::builder().user_agent("FichaCSIRC")
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(600))
+            .build().map_err(|x| x.to_string())?;
         let r = http.get(&url).send().await.map_err(|x| x.to_string())?;
         if !r.status().is_success() {
             return Err(format!("respuesta {}", r.status().as_u16()));
@@ -115,14 +150,14 @@ pub async fn instalar_actualizacion(e: &Estado) -> Value {
     if let Err(x) = descarga.await {
         return json!({"error": format!("No se pudo descargar el instalador: {x}"), "pagina": true});
     }
-    match std::process::Command::new(&ruta).spawn() {
+    match std::process::Command::new(&ruta).args(ARGS_INSTALADOR).spawn() {
         Ok(_) => json!({"ok": true, "mac": false}),
         Err(x) => json!({"error": format!("No se pudo abrir el instalador: {x}"), "pagina": true}),
     }
 }
 
 pub fn abrir_pagina_actualizacion(e: &Estado, app: &AppHandle) -> Value {
-    let url = candado(&e.pagina_actualizacion).clone()
+    let url = candado(&e.pagina_actualizacion).clone().filter(|u| es_pagina_de_la_app(u))
         .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/latest"));
     let _ = app.opener().open_url(url, None::<&str>);
     json!({"ok": true})
@@ -167,6 +202,68 @@ fn programado_de(xml: &str) -> Option<(String, String)> {
     Some((hora.to_string(), cmd.trim().trim_matches('"').to_string()))
 }
 
+/// Como decodificar, pero solo si el texto sale seguro (UTF-16 o todo ASCII):
+/// para volver a registrar la tarea con su XML, una tilde rota en el usuario
+/// o en la ruta la estropearia.
+fn decodificar_fiable(datos: &[u8]) -> Option<String> {
+    let utf16 = datos.starts_with(&[0xff, 0xfe]) || datos.starts_with(&[0xfe, 0xff]) || datos.iter().take(200).any(|b| *b == 0);
+    (utf16 || datos.is_ascii()).then(|| decodificar(datos))
+}
+
+/// Lo que schtasks /create no deja poner y la tarea del aviso necesita: que
+/// salga tambien con el portatil sin enchufar y, si a esa hora el equipo
+/// estaba apagado, en cuanto se encienda.
+const AJUSTES_TAREA: [(&str, &str); 3] =
+    [("DisallowStartIfOnBatteries", "false"), ("StopIfGoingOnBatteries", "false"), ("StartWhenAvailable", "true")];
+
+fn escapar_xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// El XML de la tarea (el de schtasks /query /xml) con AJUSTES_TAREA y el
+/// ejecutable 'exe'. None si no tiene la forma esperada.
+fn con_ajustes(xml: &str, exe: &str) -> Option<String> {
+    let mut out = xml.to_string();
+    for (k, v) in AJUSTES_TAREA {
+        let (abre, cierra) = (format!("<{k}>"), format!("</{k}>"));
+        if let Some(p) = out.find(&abre) {
+            let q = out[p..].find(&cierra)? + p;
+            out.replace_range(p + abre.len()..q, v);
+        } else {
+            let i = out.find("<Settings>")? + "<Settings>".len();
+            out.insert_str(i, &format!("{abre}{v}{cierra}"));
+        }
+    }
+    let p = out.find("<Command>")? + "<Command>".len();
+    let q = out[p..].find("</Command>")? + p;
+    out.replace_range(p..q, &escapar_xml(&format!("\"{exe}\"")));
+    // se vuelve a escribir en UTF-16, diga lo que diga la cabecera
+    if let Some(i) = out.find("encoding=\"") {
+        let j = out[i + 10..].find('"')? + i + 10;
+        out.replace_range(i + 10..j, "UTF-16");
+    }
+    Some(out)
+}
+
+/// Pone AJUSTES_TAREA a la tarea del aviso (ya creada): se lee su XML, se
+/// cambian esos ajustes y se registra otra vez con el. Si algo falla, la
+/// tarea se queda como estaba.
+fn ajustar_tarea() -> bool {
+    let Ok(o) = ejecutar("schtasks", &["/query", "/tn", modo::tarea_recordatorio(), "/xml"]) else { return false };
+    if !o.status.success() {
+        return false;
+    }
+    let Some(xml) = decodificar_fiable(&o.stdout).and_then(|x| con_ajustes(&x, &exe())) else { return false };
+    let ruta = std::env::temp_dir().join(format!("FichaCSIRC-aviso-{}.xml", std::process::id()));
+    let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    if std::fs::write(&ruta, bytes).is_err() {
+        return false;
+    }
+    let r = ejecutar("schtasks", &["/create", "/tn", modo::tarea_recordatorio(), "/xml", &ruta.display().to_string(), "/f"]);
+    let _ = std::fs::remove_file(&ruta);
+    r.is_ok_and(|o| o.status.success())
+}
+
 fn programado() -> Option<(String, String)> {
     let o = ejecutar("schtasks", &["/query", "/tn", modo::tarea_recordatorio(), "/xml"]).ok()?;
     if !o.status.success() {
@@ -201,10 +298,12 @@ pub fn recordatorio_ofrecido() -> Value {
     json!({"ok": true})
 }
 
-/// A que ejecutable apunta la tarea (para reparar_recordatorio).
-fn anotar_recordatorio() {
+/// A que ejecutable apunta la tarea y si ya lleva AJUSTES_TAREA (para
+/// reparar_recordatorio).
+fn anotar_recordatorio(ajustada: bool) {
     let mut m = Map::new();
     m.insert("recordatorio_ejecutable".into(), json!(exe()));
+    m.insert("recordatorio_ajustado".into(), json!(ajustada));
     m.insert("aviso_diario_ofrecido".into(), json!(true));
     let _ = config::guardar_valores(m);
 }
@@ -219,14 +318,16 @@ pub fn reparar_recordatorio() -> bool {
         return false;
     }
     let este = exe();
-    if config::leer().is_ok_and(|c| c.texto("recordatorio_ejecutable") == este) {
+    let ajustada = |c: &Cfg| c.get("recordatorio_ajustado").and_then(Value::as_bool) == Some(true);
+    if config::leer().is_ok_and(|c| c.texto("recordatorio_ejecutable") == este && ajustada(&c)) {
         return false;
     }
     let Some((hora, apunta_a)) = programado() else { return false };
     if misma_ruta(&apunta_a, &este) {
-        let mut m = Map::new();
-        m.insert("recordatorio_ejecutable".into(), json!(este));
-        let _ = config::guardar_valores(m);      // ya estaba bien: solo anotarlo
+        // ya apuntaba aqui: solo anotarlo y, si es de antes, ponerle los
+        // ajustes (bateria, equipo apagado a esa hora)
+        let ya = config::leer().is_ok_and(|c| ajustada(&c));
+        anotar_recordatorio(ya || ajustar_tarea());
         return false;
     }
     recordatorio_activar(&hora).get("ok").is_some()
@@ -254,7 +355,7 @@ pub fn recordatorio_activar(hora: &str) -> Value {
         // se queda a esa hora hasta que se cambie o se quite: la tarea no
         // caduca, y si el ejecutable cambia de sitio se reprograma igual
         Ok(o) if o.status.success() => {
-            anotar_recordatorio();
+            anotar_recordatorio(ajustar_tarea());
             json!({"ok": true, "hora": hora})
         }
         Ok(o) => json!({"error": String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_string()}),
@@ -283,8 +384,16 @@ pub fn recordatorio_probar() -> Value {
 }
 
 pub fn recordatorio_desactivar() -> Value {
-    let _ = ejecutar("schtasks", &["/delete", "/tn", modo::tarea_recordatorio(), "/f"]);
-    json!({"ok": true})
+    let r = ejecutar("schtasks", &["/delete", "/tn", modo::tarea_recordatorio(), "/f"]);
+    // si no se pudo borrar y sigue ahi, decirlo (si no existia, ya esta quitado)
+    let sigue = || ejecutar("schtasks", &["/query", "/tn", modo::tarea_recordatorio()]).is_ok_and(|o| o.status.success());
+    match r {
+        Ok(o) if !o.status.success() && sigue() => {
+            json!({"error": String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_string()})
+        }
+        Err(x) if sigue() => json!({"error": x.to_string()}),
+        _ => json!({"ok": true}),
+    }
 }
 
 /// Dias de esta semana (hasta hoy) que no llegan a su jornada: (dia, reg, obj).
@@ -294,23 +403,28 @@ pub async fn dias_pendientes(e: &Estado, cfg: &Cfg, hoy: NaiveDate) -> Option<Ve
     let cli = Cliente::desde(cfg).ok()?;
     let uid = e.uid(&cli).await.ok()?;
     let aps = cli.entradas_rango(&uid, &lunes.to_string(), &(lunes + Duration::days(4)).to_string()).await.ok()?;
-    let reglas = Reglas::desde(cfg);
-    let mut out = Vec::new();
-    for i in 0..5 {
-        let d = lunes + Duration::days(i);
-        if d > hoy {
-            continue;
-        }
-        let obj = reglas.objetivo_de(d);
-        if obj == 0.0 {
-            continue;
-        }
-        let reg: f64 = aps.iter().filter(|a| a.fecha == d.to_string()).map(|a| a.horas).sum();
-        if reg < obj - 0.001 {
-            out.push((d, reg, obj));
-        }
+    Some(pendientes_semana(&Reglas::desde(cfg), &aps, hoy, crate::inari::configurado(cfg)))
+}
+
+/// Lo que le falta a un dia con estos apuntes (de ProyectosTIC): (reg, obj),
+/// o None si no le falta nada o ese dia no se ficha aqui. Como Por completar:
+/// con INARI, el teletrabajo va alli; y un permiso imputado como actividad
+/// suma el desayuno.
+fn falta_del_dia(reglas: &Reglas, d: NaiveDate, aps: &[Apunte], con_inari: bool) -> Option<(f64, f64)> {
+    if con_inari && reglas.es_teletrabajo(&d.to_string()) {
+        return None;
     }
-    Some(out)
+    let del_dia: Vec<Apunte> = aps.iter().filter(|a| a.fecha == d.to_string()).cloned().collect();
+    let obj = reglas.objetivo_dia(d, Some(&del_dia), &reglas.actividades_de_permiso());
+    let reg: f64 = del_dia.iter().map(|a| a.horas).sum();
+    (obj > 0.0 && reg < obj - 0.001).then_some((reg, obj))
+}
+
+/// Los dias de la semana de 'hoy', hasta hoy, que no llegan a su jornada.
+pub fn pendientes_semana(reglas: &Reglas, aps: &[Apunte], hoy: NaiveDate, con_inari: bool) -> Vec<(NaiveDate, f64, f64)> {
+    let lunes = hoy - Duration::days(hoy.weekday().num_days_from_monday() as i64);
+    (0..5).map(|i| lunes + Duration::days(i)).filter(|d| *d <= hoy)
+        .filter_map(|d| falta_del_dia(reglas, d, aps, con_inari).map(|(reg, obj)| (d, reg, obj))).collect()
 }
 
 pub fn mensaje_pendientes(p: &[(NaiveDate, f64, f64)]) -> String {
@@ -374,9 +488,7 @@ pub async fn aviso_fichar(e: &Estado, cfg: &Cfg, iso: &str, wp_id: &str, horas: 
     let mut pend: Vec<_> = candado(&e.pendientes).iter().filter(|(x, _, _)| *x != d).cloned().collect();
     if let Ok(uid) = e.uid(&cli).await {
         if let Ok(aps) = cli.entradas_rango(&uid, iso, iso).await {
-            let reg: f64 = aps.iter().map(|a| a.horas).sum();
-            let obj = Reglas::desde(cfg).objetivo_de(d);
-            if reg < obj - 0.001 {
+            if let Some((reg, obj)) = falta_del_dia(&Reglas::desde(cfg), d, &aps, crate::inari::configurado(cfg)) {
                 pend.push((d, reg, obj));
                 pend.sort_by_key(|x| x.0);
             }
@@ -425,6 +537,49 @@ fn activar_inicio(si: bool) -> Result<(), String> {
     }
 }
 
+/// En config.json: si su dueño dejo puesto "Iniciar con Windows".
+pub const INICIO_ANOTADO: &str = "inicio_windows";
+
+#[derive(Debug, PartialEq)]
+enum Inicio {
+    Nada,
+    /// anotar en la config lo que hay en el registro (config de antes de anotarlo)
+    Anotar(bool),
+    /// volver a poner el valor Run, que se ha perdido
+    Reponer,
+}
+
+fn que_hacer_inicio(anotado: Option<bool>, activo: bool, bandeja: bool) -> Inicio {
+    match anotado {
+        None if activo => Inicio::Anotar(true),
+        Some(true) if !activo && bandeja => Inicio::Reponer,
+        Some(false) if activo => Inicio::Anotar(true),
+        _ => Inicio::Nada,
+    }
+}
+
+/// Al arrancar: si "Iniciar con Windows" estaba puesto y el valor Run ya no
+/// esta, se repone. Lo quita el desinstalador de Tauri cuando, al actualizar
+/// con el instalador a mano, se deja marcada "Desinstalar antes de instalar".
+pub fn reparar_inicio() -> bool {
+    // compilada para desarrollo no se toca: apuntaria a target/debug
+    if cfg!(debug_assertions) || !cfg!(windows) {
+        return false;
+    }
+    let Ok(cfg) = config::leer() else { return false };
+    let anotado = cfg.get(INICIO_ANOTADO).and_then(Value::as_bool);
+    match que_hacer_inicio(anotado, inicio_activo(), bandeja_activa(&cfg)) {
+        Inicio::Nada => false,
+        Inicio::Anotar(si) => {
+            let mut m = Map::new();
+            m.insert(INICIO_ANOTADO.into(), json!(si));
+            let _ = config::guardar_valores(m);
+            false
+        }
+        Inicio::Reponer => activar_inicio(true).is_ok(),
+    }
+}
+
 pub fn bandeja_activa(cfg: &Cfg) -> bool {
     cfg!(windows) && cfg.get("bandeja").and_then(Value::as_bool).unwrap_or(false)
 }
@@ -438,11 +593,19 @@ pub fn bandeja_guardar(app: &AppHandle, activa: bool, inicio: bool) -> Result<Va
         return Ok(json!({"error": "La bandeja del sistema solo está disponible en Windows."}));
     }
     let activa = activa || inicio; // arrancar con Windows exige bandeja
-    let mut m = Map::new();
-    m.insert("bandeja".into(), json!(activa));
-    config::guardar_valores(m)?;
+    // primero el registro: si no se puede, no se guarda nada (la config no
+    // dice una cosa y la bandeja otra)
+    let antes = inicio_activo();
     if let Err(x) = activar_inicio(inicio) {
         return Ok(json!({"error": format!("No se pudo cambiar el inicio con Windows: {x}")}));
+    }
+    let mut m = Map::new();
+    m.insert("bandeja".into(), json!(activa));
+    // para reponerlo si una actualizacion o reinstalacion lo quita
+    m.insert(INICIO_ANOTADO.into(), json!(inicio));
+    if let Err(x) = config::guardar_valores(m) {
+        let _ = activar_inicio(antes);
+        return Err(x);
     }
     if activa {
         poner_bandeja(app).map_err(|x| x.to_string())?;
@@ -487,6 +650,19 @@ pub fn salir_sin_ventana(error: &str) -> ! {
     #[cfg(not(windows))]
     eprintln!("{texto}");
     std::process::exit(1)
+}
+
+/// Las ventanas solo cargan paginas de la app. Sin esto, soltar en ellas un
+/// archivo o un enlace desde el Explorador las hacia navegar a el (y la
+/// interfaz desaparecia): el arrastrar de Tauri esta quitado para que vaya
+/// el de las tareas.
+pub fn navegacion_propia(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => true,                                           // macOS y Linux
+        "http" | "https" => url.host_str() == Some("tauri.localhost"), // Windows
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
 }
 
 pub fn mostrar(app: &AppHandle) {
@@ -696,6 +872,94 @@ mod tests {
         let u16le: Vec<u8> = [0xff, 0xfe].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
         assert_eq!(programado_de(&decodificar(&u16le)).unwrap().0, "14:00");
         assert_eq!(programado_de(&decodificar(xml.as_bytes())).unwrap().0, "14:00");
+    }
+
+    #[test]
+    fn la_tarea_sale_con_bateria_y_si_se_perdio_la_hora() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Settings><DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>\
+                   <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd></IdleSettings>\
+                   </Settings><Actions><Exec><Command>\"C:\\Viejo\\FichaCSIRC.exe\"</Command><Arguments>--recordatorio</Arguments></Exec></Actions></Task>";
+        let r = con_ajustes(xml, r"C:\Programas\Ficha & CSIRC\FichaCSIRC.exe").unwrap();
+        assert!(r.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(r.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(r.contains("<Settings><StartWhenAvailable>true</StartWhenAvailable>"));
+        assert!(r.contains("<StopOnIdleEnd>true</StopOnIdleEnd>")); // lo demas, igual
+        assert!(r.contains("<Arguments>--recordatorio</Arguments>"));
+        assert_eq!(programado_de(&format!("<StartBoundary>2026-11-18T14:00:00</StartBoundary>{r}")).unwrap().1,
+                   r"C:\Programas\Ficha & CSIRC\FichaCSIRC.exe");
+        // ya puesto: no se repite
+        let otra = con_ajustes(&r, r"C:\x.exe").unwrap();
+        assert_eq!(otra.matches("<StartWhenAvailable>").count(), 1);
+        // otra codificacion en la cabecera: se escribe en UTF-16
+        assert!(con_ajustes(&xml.replace("UTF-16", "windows-1252"), "x").unwrap().contains("encoding=\"UTF-16\""));
+        assert_eq!(con_ajustes("<Task></Task>", "x"), None);
+        // solo se vuelve a registrar con un XML que se ha leido bien
+        assert!(decodificar_fiable(b"<Task>ascii</Task>").is_some());
+        assert!(decodificar_fiable("<Task>Jos\u{e9}</Task>".as_bytes()).is_none());
+        let u16le: Vec<u8> = [0xff, 0xfe].into_iter().chain("<Task>Jos\u{e9}</Task>".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(decodificar_fiable(&u16le).unwrap(), "<Task>Jos\u{e9}</Task>");
+    }
+
+    #[test]
+    fn la_actualizacion_solo_de_las_releases_de_la_app() {
+        let base = format!("https://github.com/{GITHUB_REPO}");
+        assert!(es_pagina_de_la_app(&format!("{base}/releases/tag/v4.0.1")));
+        assert!(es_pagina_de_la_app("https://github.com/EnriqueGRX/ugr-fichacsirc/releases/tag/v4.0.1"));
+        assert!(!es_pagina_de_la_app("https://malo.example/x"));
+        assert!(!es_pagina_de_la_app(&format!("http://github.com/{GITHUB_REPO}/releases")));
+        assert!(!es_pagina_de_la_app(&format!("file://github.com/{GITHUB_REPO}/x")));
+        assert!(!es_pagina_de_la_app(&format!("https://github.com/{GITHUB_REPO}x/releases")));
+        assert!(!es_pagina_de_la_app(&format!("{base}/../../otro/repo")));
+        assert!(es_instalador_de_la_app(&format!("{base}/releases/download/v4.0.1/{}", modo::INSTALADOR_WINDOWS)));
+        assert!(!es_instalador_de_la_app(&format!("{base}/releases/download/v4.0.1/otro.exe")));
+        assert!(!es_instalador_de_la_app(&format!("https://objects.example/{}", modo::INSTALADOR_WINDOWS)));
+        assert!(!es_instalador_de_la_app(&format!("{base}/releases/download/../../../x/{}", modo::INSTALADOR_WINDOWS)));
+        // al actualizar desde la app no se desinstala antes (se perderia el inicio con Windows)
+        assert_eq!(ARGS_INSTALADOR, ["/UPDATE"]);
+    }
+
+    #[test]
+    fn el_inicio_con_windows_se_repone_si_lo_quita_una_actualizacion() {
+        assert_eq!(que_hacer_inicio(Some(true), false, true), Inicio::Reponer);
+        assert_eq!(que_hacer_inicio(Some(true), true, true), Inicio::Nada);
+        assert_eq!(que_hacer_inicio(Some(true), false, false), Inicio::Nada); // sin bandeja no tiene sentido
+        assert_eq!(que_hacer_inicio(Some(false), false, true), Inicio::Nada);  // lo quito su dueño
+        // configs de antes: se anota lo que hay
+        assert_eq!(que_hacer_inicio(None, true, true), Inicio::Anotar(true));
+        assert_eq!(que_hacer_inicio(None, false, true), Inicio::Nada);
+        assert_eq!(que_hacer_inicio(Some(false), true, true), Inicio::Anotar(true));
+    }
+
+    #[test]
+    fn las_ventanas_no_navegan_fuera_de_la_app() {
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        assert!(navegacion_propia(&u("http://tauri.localhost/index.html")));
+        assert!(navegacion_propia(&u("https://tauri.localhost/configurar.html")));
+        assert!(navegacion_propia(&u("tauri://localhost/index.html")));
+        assert!(!navegacion_propia(&u("file:///C:/Users/ana/Descargas/informe.html")));
+        assert!(!navegacion_propia(&u("https://ejemplo.com/")));
+        assert!(!navegacion_propia(&u("http://tauri.localhost.ejemplo.com/")));
+    }
+
+    #[test]
+    fn el_aviso_no_cuenta_el_teletrabajo_con_inari() {
+        let ap = |fecha: &str, horas: f64, actividad: &str| Apunte {
+            fecha: fecha.into(), horas, actividad: actividad.into(), ..Default::default()
+        };
+        let cfg = Cfg(json!({"jornada_invierno": 6.5, "desayuno": 0.5, "tiene_verano": false, "teletrabajo": ["2026-11-17"],
+                             "permisos_tipos": [{"id": "ap", "nombre": "Asuntos propios", "actividad": "Permiso"}]})
+            .as_object().unwrap().clone());
+        let reglas = Reglas::desde(&cfg);
+        let jueves = NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+        let d = |n: u32| NaiveDate::from_ymd_opt(2026, 11, n).unwrap();
+        // lunes completo, martes de teletrabajo sin nada aqui, miercoles con
+        // un permiso imputado (suma el desayuno), jueves sin nada
+        let aps = vec![ap("2026-11-16", 6.5, "Soporte"), ap("2026-11-18", 6.5, "Permiso")];
+        assert_eq!(pendientes_semana(&reglas, &aps, jueves, true), vec![(d(18), 6.5, 7.0), (d(19), 0.0, 6.5)]);
+        // sin INARI el teletrabajo se ficha aqui
+        assert_eq!(pendientes_semana(&reglas, &aps, jueves, false).len(), 3);
+        // el viernes aun no ha llegado
+        assert!(pendientes_semana(&reglas, &aps, jueves, true).iter().all(|p| p.0 <= jueves));
     }
 
     #[test]
