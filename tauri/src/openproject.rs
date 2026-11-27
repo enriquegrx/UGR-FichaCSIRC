@@ -37,8 +37,8 @@ pub struct Cliente {
 }
 
 /// Un fallo de reqwest, por clases. Todo fallo de transporte sin respuesta
-/// (no conecta, tiempo agotado, conexion cortada a mitad o al leer el cuerpo)
-/// es Red, como requests.ConnectionError/Timeout en la 3.x: si se corto tras
+/// (no conecta, tiempo agotado, conexion cortada a mitad; el corte al leer
+/// el cuerpo lo trata enviar_crudo) es Red, como requests.ConnectionError/Timeout en la 3.x: si se corto tras
 /// mandar la peticion, no se sabe si llego, y quien escribe debe avisarlo.
 fn desde_reqwest(e: reqwest::Error) -> ErrorOp {
     if let Some(s) = e.status() {
@@ -192,7 +192,11 @@ impl Cliente {
         }
         let resp = pet.send().await.map_err(desde_reqwest)?;
         let codigo = resp.status().as_u16();
-        Ok((codigo, resp.text().await.unwrap_or_default()))
+        // text() decodifica sin fallar (con perdida): si falla es que la
+        // conexion se corto al leer el cuerpo (reqwest lo marca como Decode),
+        // y entonces tampoco se sabe si se guardo: es Red, no un cuerpo vacio
+        let texto = resp.text().await.map_err(|e| ErrorOp::Red(e.to_string()))?;
+        Ok((codigo, texto))
     }
 
     async fn enviar(&self, metodo: reqwest::Method, ruta: &str, cuerpo: Option<&Value>, oks: &[u16]) -> Result<Value, ErrorOp> {
@@ -766,6 +770,12 @@ mod tests {
     /// peticion responde lo que diga 'responder' segun la ruta, o corta la
     /// conexion sin responder (None). Devuelve un Cliente que apunta a el.
     fn servidor_local(responder: Responder) -> Cliente {
+        servidor_con(responder, false)
+    }
+
+    /// Como servidor_local, pero si 'cortar_cuerpo' manda las cabeceras
+    /// prometiendo mas cuerpo del que envia y cierra: un corte al leerlo.
+    fn servidor_con(responder: Responder, cortar_cuerpo: bool) -> Cliente {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let puerto = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -791,7 +801,7 @@ mod tests {
                 let Some(ruta) = ruta else { continue };
                 if let Some((codigo, cuerpo)) = responder(&ruta) {
                     let _ = write!(c, "HTTP/1.1 {codigo} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
-                                   cuerpo.len());
+                                   cuerpo.len() + if cortar_cuerpo { 100 } else { 0 });
                 }
                 // None: se cierra sin responder, como un corte a mitad
             }
@@ -809,6 +819,21 @@ mod tests {
         // la peticion llega y la conexion se corta antes de la respuesta: no se
         // sabe si se creo, asi que es Red (quien escribe avisa de no repetir)
         let cli = servidor_local(Box::new(|_| None));
+        match esperar(cli.crear_tarea(&json!({"subject": "x"}), true)) {
+            Err(ErrorOp::Red(_)) => {}
+            otro => panic!("deberia ser Red: {otro:?}"),
+        }
+        match esperar(cli.crear("2026-11-27", "11754", 1.0, "", None)) {
+            Err(ErrorOp::Red(_)) => {}
+            otro => panic!("deberia ser Red: {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn un_corte_al_leer_la_respuesta_es_de_red() {
+        // llegan las cabeceras (201) y la conexion se corta a mitad del cuerpo:
+        // tampoco se sabe que se guardo, asi que es Red, no un "creado" sin datos
+        let cli = servidor_con(Box::new(|_| Some((201, r#"{"id": 12"#.into()))), true);
         match esperar(cli.crear_tarea(&json!({"subject": "x"}), true)) {
             Err(ErrorOp::Red(_)) => {}
             otro => panic!("deberia ser Red: {otro:?}"),

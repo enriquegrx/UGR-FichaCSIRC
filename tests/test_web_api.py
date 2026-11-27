@@ -1155,6 +1155,32 @@ class TestDialogos(Base):
         self.assertEqual(favs, [{"id": 14012, "nombre": "Renovar certificado"}])
         self.assertTrue(next(t for t in r["tareas"] if t["id"] == 14012)["favorita"])
 
+    def test_creada_la_tarea_un_fallo_local_no_es_un_error(self):
+        # config.json bloqueado tras crearla en ProyectosTIC: {ok} con aviso, no
+        # un error (el usuario la crearia otra vez), y en el desplegable igual
+        creada = {"id": 14012, "nombre": "Renovar certificado", "proyecto": "ATE", "padre": ""}
+        favs = [{"id": 5, "nombre": "Fav"}]
+        self.api._extras = []
+        with mock.patch.object(core, "crear_tarea", return_value=creada), \
+             mock.patch.object(core, "FAVORITOS", favs), \
+             mock.patch.object(core, "guardar_config_valor", side_effect=OSError("bloqueado")), \
+             mock.patch.object(core, "guardar_config_valores", side_effect=OSError("bloqueado")):
+            r = self.api.nueva_tarea_crear({"proyecto": 42, "titulo": "Renovar certificado", "favorita": True})
+            self.assertEqual((r["ok"], r["tarea"]), (True, creada))
+            self.assertEqual(r["aviso"], "La tarea se ha creado, pero no se pudo guardar en favoritas.")
+            self.assertEqual(favs, [{"id": 5, "nombre": "Fav"}])     # no se queda a medias
+            self.assertEqual([(t["id"], t["favorita"]) for t in r["tareas"]], [(14012, False), (5, True)])
+            # sin favorita pedida: tampoco error, y sin aviso (recordar el proyecto se calla)
+            r = self.api.nueva_tarea_crear({"proyecto": 42, "titulo": "Otra"})
+            self.assertTrue(r["ok"])
+            self.assertNotIn("aviso", r)
+            # modificar renombrando una favorita sin poder guardar: {ok} con aviso
+            with mock.patch.object(core, "modificar_tarea", return_value={"id": 5, "nombre": "Nuevo"}):
+                r = self.api.tarea_modificar({"id": 5, "version": 1, "titulo": "Nuevo"})
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["aviso"], "El cambio se ha guardado, pero no se pudo poner el nombre nuevo "
+                                         "en tus favoritas.")
+
     def test_por_que_no_se_creo_la_tarea(self):
         uno = '{"_type":"Error","message":"Asunto no puede estar en blanco."}'
         varios = ('{"message":"Multiple field constraints have been violated.","_embedded":{"errors":'
@@ -1362,6 +1388,28 @@ class TestDialogos(Base):
         with mock.patch.object(core, "tarea", side_effect=core.TareaRechazada(core.TAREA_NO_ESTA)):
             self.assertIn("no encuentra la tarea", self.api.duplicar_plan(5)["error"])
         self.assertIn("Elige", self.api.duplicar_plan(None)["error"])
+
+    def test_un_arbol_demasiado_hondo_no_se_duplica_cortado(self):
+        # una cadena: de la tarea n cuelga la n+1, hasta la 'fondo'
+        def cadena(fondo):
+            def todos(ruta, params=None):
+                if ruta == "/api/v3/statuses":
+                    return []
+                padre = int(core.json.loads(params["filters"])[0]["parent"]["values"][0])
+                return [{"id": padre + 1, "subject": "x"}] if padre < fondo else []
+            return todos
+
+        # justo MAX_NIVELES niveles bajo la 0: entero, sin error
+        with mock.patch.object(core, "_get_todos", side_effect=cadena(core.MAX_NIVELES)):
+            self.assertEqual(len(core.descendientes(0, 100)), core.MAX_NIVELES)
+        # uno mas: la ultima no se veria, asi que no se da por completo
+        with mock.patch.object(core, "_get_todos", side_effect=cadena(core.MAX_NIVELES + 1)):
+            with self.assertRaises(core.ArbolDemasiadoHondo):
+                core.descendientes(0, 100)
+        # y Duplicar lo dice en vez de ofrecer un arbol cortado
+        with mock.patch.object(core, "_get_todos", side_effect=cadena(core.MAX_NIVELES + 2)), \
+             mock.patch.object(core, "tarea", return_value={"id": 1, "subject": "Raiz"}):
+            self.assertIn("niveles", self.api.duplicar_plan(1)["error"])
 
     def test_duplicar_una_copia_lo_justo(self):
         # descripcion, prioridad y tiempo estimado; ni asignado ni estado

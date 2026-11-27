@@ -285,6 +285,32 @@ class TestApi(unittest.TestCase):
                 core.actualizar_entrada(9, 1, "")
         self.assertIn("409", str(ctx.exception))
 
+    def test_el_motivo_de_un_apunte_rechazado(self):
+        # como la 4.0: el mensaje de ProyectosTIC, no el JSON crudo
+        self.assertEqual(core.mensaje_error_apunte('{"message":"Horas no es válido."}', 422),
+                         "Horas no es válido.")
+        varios = ('{"_type":"Error","message":"Multiple field constraints have been violated.",'
+                  '"_embedded":{"errors":[{"message":"Actividad no es válida."},{"message":"Horas no es válido."}]}}')
+        self.assertEqual(core.mensaje_error_apunte(varios, 422), "Actividad no es válida. Horas no es válido.")
+        self.assertEqual(core.mensaje_error_apunte("<html>", 409), "Error 409: <html>")
+        self.assertEqual(core.mensaje_error_apunte("", 409), "Error 409:")
+        self.assertIn("no te deja imputar", core.mensaje_error_apunte("{}", 403))
+        self.assertIn("no encuentra el apunte", core.mensaje_error_apunte("", 404))
+        # y asi lo dicen crear, cambiar y borrar
+        resp = mock.Mock(status_code=422, text='{"message":"Actividad no es válida."}')
+        with mock.patch.object(core.requests, "post", return_value=resp):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.crear_entrada("2026-07-01", 123, 1, "", None)
+        self.assertEqual(str(ctx.exception), "Actividad no es válida.")
+        with mock.patch.object(core.requests, "patch", return_value=mock.Mock(status_code=403, text="{}")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.actualizar_entrada(9, 1, "")
+        self.assertIn("403", str(ctx.exception))
+        with mock.patch.object(core.requests, "delete", return_value=mock.Mock(status_code=404, text="")):
+            with self.assertRaises(RuntimeError) as ctx:
+                core.eliminar_entrada(9)
+        self.assertIn("no encuentra el apunte", str(ctx.exception))
+
     @mock.patch.object(core, "_get")
     def test_get_todos_sigue_la_paginacion(self, m_get):
         m_get.side_effect = [

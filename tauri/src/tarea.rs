@@ -96,10 +96,15 @@ pub async fn crear(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String> {
     let Some(t) = openproject::wp_resumen(&creada) else {
         return error("ProyectosTIC ha respondido, pero sin los datos de la tarea. Mira allí si se ha creado.");
     };
+    Ok(tras_crear(e, cfg, d, pid, &titulo, t))
+}
+
+/// Lo local tras crear la tarea en ProyectosTIC (favoritas, desplegable,
+/// proyecto recordado). La tarea YA esta creada: lo que falle aqui no puede
+/// devolverse como error (el usuario la crearia otra vez), va como 'aviso'.
+fn tras_crear(e: &Estado, cfg: &Cfg, d: &Value, pid: i64, titulo: &str, t: Value) -> Value {
     let id = t["id"].as_i64().unwrap_or(0);
-    let nombre = t["nombre"].as_str().unwrap_or(&titulo).to_string();
-    // La tarea YA esta creada: lo que falle de aqui en adelante es local y no
-    // puede devolverse como error (el usuario la crearia otra vez).
+    let nombre = t["nombre"].as_str().unwrap_or(titulo).to_string();
     let mut aviso = None;
     let en_favoritas = d["favorita"].as_bool().unwrap_or(false)
         && match config::leer().and_then(|c| favorita(e, &c, id, &nombre, true)) {
@@ -116,7 +121,7 @@ pub async fn crear(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String> {
     let mut m = Map::new();
     m.insert("nueva_tarea_proyecto".into(), json!(pid));
     let _ = config::guardar_valores(m);
-    Ok(tras_guardar(e, cfg, t, aviso))
+    tras_guardar(e, cfg, t, aviso)
 }
 
 /// La tarea en el desplegable de esta sesion (como una buscada).
@@ -316,10 +321,15 @@ pub async fn modificar(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String
     let Some(t) = openproject::wp_resumen(&w) else {
         return error("ProyectosTIC ha respondido, pero sin los datos de la tarea. Mira allí si se ha guardado.");
     };
-    // el cambio YA esta guardado en ProyectosTIC: lo local no puede dar error
+    Ok(tras_modificar(e, cfg, id, t))
+}
+
+/// Lo local tras guardar el cambio en ProyectosTIC: el cambio YA esta
+/// guardado, asi que lo local no puede dar error, va como 'aviso'.
+fn tras_modificar(e: &Estado, cfg: &Cfg, id: i64, t: Value) -> Value {
     let aviso = renombrar(e, cfg, id, t["nombre"].as_str().unwrap_or("")).err()
         .map(|_| "El cambio se ha guardado, pero no se pudo poner el nombre nuevo en tus favoritas.");
-    Ok(tras_guardar(e, cfg, t, aviso))
+    tras_guardar(e, cfg, t, aviso)
 }
 
 // ---------------------------------------------------------------- duplicar
@@ -391,19 +401,24 @@ mod tests {
         let e = Estado::default();
         let cfg = Cfg(json!({"favoritos": [{"id": 5, "nombre": "Fav"}]}).as_object().cloned().unwrap());
         assert!(config::leer().is_err());
-        let favorita_falla = config::leer().and_then(|c| favorita(&e, &c, 9, "Nueva", true)).is_err();
-        assert!(favorita_falla);
-        en_sesion(&e, 9, "Nueva");
-        let r = tras_guardar(&e, &cfg, json!({"id": 9, "nombre": "Nueva"}), Some("no se pudo"));
+        // crear (con favorita pedida): {ok} con su aviso, nunca un error
+        let d = json!({"favorita": true});
+        let r = tras_crear(&e, &cfg, &d, 3, "Nueva", json!({"id": 9, "nombre": "Nueva"}));
         assert_eq!(r["ok"], true);
-        assert_eq!(r["aviso"], "no se pudo");
+        assert_eq!(r["aviso"], "La tarea se ha creado, pero no se pudo guardar en favoritas.");
         // en el desplegable: la nueva (de esta sesion) y las favoritas de antes
         let ids: Vec<i64> = r["tareas"].as_array().unwrap().iter().filter_map(|t| t["id"].as_i64()).collect();
         assert_eq!(ids, vec![9, 5]);
-        // sin nada que avisar, sin 'aviso'
-        assert!(tras_guardar(&e, &cfg, json!({"id": 9}), None).get("aviso").is_none());
-        // renombrar una favorita sin poder guardar: Err, que modificar() convierte en aviso
-        assert!(renombrar(&e, &cfg, 5, "Otro nombre").is_err());
+        // sin favorita pedida no hay nada que avisar (recordar el proyecto se calla)
+        let r = tras_crear(&e, &cfg, &json!({}), 3, "Otra", json!({"id": 10, "nombre": "Otra"}));
+        assert_eq!(r["ok"], true);
+        assert!(r.get("aviso").is_none());
+        // modificar renombrando una favorita sin poder guardar: {ok} con aviso
+        let r = tras_modificar(&e, &cfg, 5, json!({"id": 5, "nombre": "Otro nombre"}));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["aviso"], "El cambio se ha guardado, pero no se pudo poner el nombre nuevo en tus favoritas.");
+        // sin cambio de nombre no hay que guardar nada: sin aviso
+        assert!(tras_modificar(&e, &cfg, 5, json!({"id": 5, "nombre": "Fav"})).get("aviso").is_none());
     }
 
     #[test]

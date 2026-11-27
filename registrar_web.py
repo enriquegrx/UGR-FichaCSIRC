@@ -1967,12 +1967,28 @@ class Api:
             # sin respuesta no se sabe si llego: que no la repita a ciegas
             return {"error": "No se pudo conectar con ProyectosTIC. Antes de repetirla, "
                              "mira en ProyectosTIC si la tarea llegó a crearse."}
+        # La tarea YA esta creada: lo que falle de aqui en adelante es local y
+        # no puede devolverse como error (el usuario la crearia otra vez).
+        aviso = None
+        en_favoritas = False
         if d.get("favorita"):
-            core.anadir_favorito(t)
-        elif all(int(e["id"]) != t["id"] for e in self._extras):
+            try:
+                core.anadir_favorito(t)
+                en_favoritas = True
+            except Exception:   # noqa: BLE001  config.json bloqueado o sin sitio
+                # si ya era favorita no se llega aqui: es la que se acaba de anadir
+                core.FAVORITOS[:] = [f for f in core.FAVORITOS if int(f["id"]) != int(t["id"])]
+                aviso = "La tarea se ha creado, pero no se pudo guardar en favoritas."
+        if not en_favoritas and all(int(e["id"]) != t["id"] for e in self._extras):
             self._extras.insert(0, {"id": t["id"], "nombre": t["nombre"]})
-        core.guardar_config_valores({"nueva_tarea_proyecto": pid})   # la proxima vez, el mismo
-        return {"ok": True, "tarea": t, "tareas": self.tareas()}
+        try:
+            core.guardar_config_valores({"nueva_tarea_proyecto": pid})   # la proxima vez, el mismo
+        except Exception:   # noqa: BLE001  solo es una comodidad: no se avisa
+            pass
+        r = {"ok": True, "tarea": t, "tareas": self.tareas()}
+        if aviso:
+            r["aviso"] = aviso
+        return r
 
     # ---- plantillas de tarea: lo que rellena el dialogo de Nueva tarea ----
     def _plantilla_tarea(self, p):
@@ -2102,7 +2118,9 @@ class Api:
         except (core.requests.ConnectionError, core.requests.Timeout):
             return {"error": f"{self.SIN_RESPUESTA} Antes de repetirlo, mira en ProyectosTIC "
                              "si el cambio llegó a guardarse."}
-        # el nombre nuevo, tambien donde la app lo tiene guardado
+        # el nombre nuevo, tambien donde la app lo tiene guardado; el cambio YA
+        # esta guardado en ProyectosTIC: lo local no puede dar error
+        aviso = None
         for e in self._extras:
             if int(e["id"]) == t["id"]:
                 e["nombre"] = t["nombre"]
@@ -2110,8 +2128,15 @@ class Api:
             for f in core.FAVORITOS:
                 if int(f["id"]) == t["id"]:
                     f["nombre"] = t["nombre"]
-            core.guardar_config_valor("favoritos", core.FAVORITOS)
-        return {"ok": True, "tarea": t, "tareas": self.tareas()}
+            try:
+                core.guardar_config_valor("favoritos", core.FAVORITOS)
+            except Exception:   # noqa: BLE001  config.json bloqueado o sin sitio
+                aviso = ("El cambio se ha guardado, pero no se pudo poner el nombre nuevo "
+                         "en tus favoritas.")
+        r = {"ok": True, "tarea": t, "tareas": self.tareas()}
+        if aviso:
+            r["aviso"] = aviso
+        return r
 
     # ---- duplicar una tarea con las que cuelgan de ella ----
     def duplicar_plan(self, wp_id):
@@ -2129,7 +2154,11 @@ class Api:
             cerrados = core.estados_cerrados()
         except Exception:   # noqa: BLE001  sin la lista de estados no se sabe cuales estan cerradas: se dan por abiertas
             cerrados = set()
-        resto = core.descendientes(n, self.MAX_DUPLICAR - 1)
+        try:
+            resto = core.descendientes(n, self.MAX_DUPLICAR - 1)
+        except core.ArbolDemasiadoHondo as e:
+            # demasiados niveles: se dice, en vez de duplicar un arbol cortado
+            return {"error": str(e)}
         if resto is None:
             return {"error": f"De esta tarea cuelgan más de {self.MAX_DUPLICAR} tareas: "
                              "son demasiadas para duplicarlas desde aquí."}

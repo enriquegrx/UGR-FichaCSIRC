@@ -596,7 +596,7 @@ def crear_entrada(fecha_iso, wp_id, horas, comentario, actividad):
                       headers=_auth(), json=payload, timeout=30)
     if r.status_code not in (200, 201):
         LOG.error("Crear apunte fallo %s: %s", r.status_code, r.text[:200])
-        raise RuntimeError(f"Error {r.status_code}: {r.text[:200]}")
+        raise RuntimeError(mensaje_error_apunte(r.text, r.status_code))
     LOG.info("Apunte creado: %s %sh wp=%s", fecha_iso, horas, wp_id)
     # El id permite deshacer un alta (Editar dia -> Deshacer la borra).
     try:
@@ -620,7 +620,7 @@ def actualizar_entrada(entry_id, horas, comentario, actividad=None, wp_id=None):
     if r.status_code not in (200, 201):
         LOG.error("Actualizar apunte %s fallo %s: %s",
                   entry_id, r.status_code, r.text[:200])
-        raise RuntimeError(f"Error {r.status_code}: {r.text[:200]}")
+        raise RuntimeError(mensaje_error_apunte(r.text, r.status_code))
     LOG.info("Apunte %s actualizado: %sh", entry_id, horas)
 
 
@@ -630,7 +630,7 @@ def eliminar_entrada(entry_id):
     if r.status_code not in (200, 204):
         LOG.error("Eliminar apunte %s fallo %s: %s",
                   entry_id, r.status_code, r.text[:200])
-        raise RuntimeError(f"Error {r.status_code}: {r.text[:200]}")
+        raise RuntimeError(mensaje_error_apunte(r.text, r.status_code))
     LOG.info("Apunte %s eliminado", entry_id)
 
 
@@ -814,6 +814,19 @@ def mensaje_error_cambio(texto, codigo):
         return ("Alguien ha cambiado la tarea mientras tanto. Vuelve a abrirla para ver "
                 "cómo está y repite el cambio.")
     return _motivo_o(texto, f"ProyectosTIC no ha aceptado el cambio (error {codigo}).")
+
+
+def mensaje_error_apunte(texto, codigo):
+    """Por que ProyectosTIC no ha aceptado un apunte (crearlo, cambiarlo o
+    borrarlo): el mensaje de su respuesta, no el JSON crudo; si no trae
+    ninguno, "Error 422: " y el principio de la respuesta (como la 4.0)."""
+    if codigo == 403:
+        return ("ProyectosTIC no te deja imputar ni cambiar horas en esta tarea (403): "
+                "pide permiso en su proyecto.")
+    if codigo == 404:
+        return "ProyectosTIC no encuentra el apunte o la tarea (404): ya no existe o no la ves."
+    texto = texto if isinstance(texto, str) else ""
+    return _motivo_o(texto, f"Error {codigo}: {texto[:200]}".rstrip())
 
 
 def cuerpo_tarea(pid, titulo, tipo=None, padre=None, descripcion="", asignado=None, estimado=None):
@@ -1033,12 +1046,19 @@ def estados_cerrados():
 MAX_NIVELES = 15      # hasta donde se baja buscando las que cuelgan de una tarea
 
 
+class ArbolDemasiadoHondo(RuntimeError):
+    """De la tarea cuelgan tareas a mas de MAX_NIVELES niveles: no se da por
+    completo un arbol cortado."""
+
+
 def descendientes(wp_id, tope):
     """Todas las tareas que cuelgan de wp_id, a cualquier nivel, abiertas y
     cerradas (con el filtro puesto no se aplica el de "solo abiertas"). Nivel a
-    nivel, primero las de arriba. None si pasan de 'tope'."""
+    nivel, primero las de arriba. None si pasan de 'tope'; ArbolDemasiadoHondo
+    si bajan mas de MAX_NIVELES."""
     out, vistas, nivel = [], {int(wp_id)}, [int(wp_id)]
-    for _ in range(MAX_NIVELES):
+    # una vuelta de mas: solo para saber si las del ultimo nivel tienen hijas
+    for vuelta in range(MAX_NIVELES + 1):
         siguiente = []
         for i in range(0, len(nivel), 40):
             for w in _get_todos("/api/v3/work_packages", {"filters": filtro_hijas(nivel[i:i + 40])}):
@@ -1046,6 +1066,10 @@ def descendientes(wp_id, tope):
                 if n is None or int(n) in vistas:
                     continue
                 vistas.add(int(n))
+                if vuelta == MAX_NIVELES:
+                    raise ArbolDemasiadoHondo(
+                        f"De esta tarea cuelgan tareas a más de {MAX_NIVELES} niveles: "
+                        "son demasiados para duplicarla desde aquí.")
                 if len(out) >= tope:
                     return None
                 siguiente.append(int(n))
