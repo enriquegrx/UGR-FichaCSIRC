@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_RECIENTES: usize = 10;
 pub const DIAS_DIARIAS: i64 = 7;
-const VOLATILES: [&str; 18] = ["ventana", "ultimo_chequeo_update_ts", "pin_intentos", "aviso_semana_vista",
+const VOLATILES: [&str; 19] = ["ventana", "ultimo_chequeo_update_ts", "pin_intentos", "aviso_semana_vista",
     "ultima_version_abierta", "vista_inicio", "zoom", "paneles", "tema", "pin_sugerencia_hasta",
     "aviso_aplicaciones", "ultima_actividad", "permisos_anio_revisado", "recordatorio_ejecutable", "aviso_mes_visto",
-    "nueva_tarea_proyecto", "proyectos_desplegados", "pestana_tareas"];
+    "nueva_tarea_proyecto", "proyectos_desplegados", "pestana_tareas", "recordatorio_ajustado"];
 const SECRETOS: [&str; 2] = ["api_key", "inari_token"];
 const PIN: [&str; 4] = ["pin", "pin_intentos", "pin_auto_min", "pin_sugerencia_hasta"];
-const DE_ESTE_EQUIPO: [&str; 1] = ["bandeja"];
+const DE_ESTE_EQUIPO: [&str; 2] = ["bandeja", "inicio_windows"];
 pub const CONEXION: [&str; 2] = ["base_url", "api_key"];
 
 /// La config tiene con que conectarse (URL y API key).
@@ -78,7 +78,11 @@ fn indice(dirc: &Path) -> Map<String, Value> {
 
 fn escribir(ruta: &Path, datos: &Value) -> std::io::Result<()> {
     let tmp = ruta.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(datos).unwrap_or_default())?;
+    {
+        use std::io::Write;
+        // las copias llevan la config entera, API key incluida: solo para su dueño
+        crate::config::crear_privado(&tmp)?.write_all(serde_json::to_string_pretty(datos).unwrap_or_default().as_bytes())?;
+    }
     let mut intento = 0;
     loop {
         match std::fs::rename(&tmp, ruta) {
@@ -99,31 +103,43 @@ fn nombres(dirc: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dirc).map(|it| it.filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| fecha_de(n).is_some()).collect())
         .unwrap_or_default();
-    v.sort_by(|a, b| b.cmp(a)); // de la mas nueva a la mas vieja
+    // de la mas nueva a la mas vieja; las del mismo segundo, por su numero
+    // (config-X-2 es posterior a config-X-1, y esta a config-X)
+    v.sort_by_key(|n| std::cmp::Reverse((fecha_de(n), sufijo(n))));
     v
+}
+
+/// El numero de "config-AAAAMMDD-HHMMSS-n.json" (0 sin numero).
+fn sufijo(nombre: &str) -> u64 {
+    nombre.strip_suffix(".json").and_then(|r| r.get(22..)).and_then(|c| c.strip_prefix('-'))
+        .and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// Copia si cambio algo que importa. Nunca debe impedir guardar: el que
 /// llama ignora los errores.
 pub fn quizas_copiar(ruta_config: &Path, cfg: &Map<String, Value>) -> std::io::Result<Option<String>> {
+    quizas_copiar_a(ruta_config, cfg, Local::now().naive_local())
+}
+
+fn quizas_copiar_a(ruta_config: &Path, cfg: &Map<String, Value>, ahora: NaiveDateTime) -> std::io::Result<Option<String>> {
     if cfg.is_empty() {
         return Ok(None);
     }
     let dirc = carpeta(ruta_config);
-    std::fs::create_dir_all(&dirc)?;
+    crate::config::crear_carpeta_privada(&dirc)?;
     let h = huella(cfg);
     let mut ind = indice(&dirc);
     if ind.get("ultima_huella").and_then(Value::as_str) == Some(h.as_str()) {
         return Ok(None);
     }
-    let ahora = Local::now().naive_local();
     let base = format!("config-{}", ahora.format("%Y%m%d-%H%M%S"));
-    let mut nombre = format!("{base}.json");
-    let mut n = 1;
-    while dirc.join(&nombre).exists() {
-        nombre = format!("{base}-{n}.json");
-        n += 1;
-    }
+    // en el mismo segundo, el numero siguiente al MAYOR que haya (no el
+    // primer hueco: tras purgar, la nueva quedaria por detras de las viejas)
+    let mismas: Vec<String> = nombres(&dirc).into_iter().filter(|n| n.starts_with(&base)).collect();
+    let nombre = match mismas.iter().map(|n| sufijo(n)).max() {
+        None => format!("{base}.json"),
+        Some(n) => format!("{base}-{}.json", n + 1),
+    };
     escribir(&dirc.join(&nombre), &Value::Object(cfg.clone()))?;
     ind.insert("ultima_huella".into(), json!(h));
     ind.insert("ultima".into(), json!(nombre));
@@ -223,7 +239,7 @@ pub fn es_exportacion(datos: &Value) -> bool {
 /// la config al arrancar (traerian el PIN olvidado). Siguen para restaurar a mano.
 pub fn marcar_de_cero(ruta_config: &Path) {
     let dirc = carpeta(ruta_config);
-    let _ = std::fs::create_dir_all(&dirc);
+    let _ = crate::config::crear_carpeta_privada(&dirc);
     let mut ind = indice(&dirc);
     ind.insert("de_cero_desde".into(), json!(Local::now().format("%Y%m%d%H%M%S").to_string()));
     let _ = escribir(&dirc.join("indice.json"), &Value::Object(ind));
@@ -280,20 +296,67 @@ mod tests {
         assert!(!es_exportacion(&json!({"cualquier": "cosa"})));
     }
 
-    #[test]
-    fn copias_y_purga_guardan_la_ultima_completa() {
-        let dir = std::env::temp_dir().join(format!("fichacsirc-copias-{}", std::process::id()));
+    fn carpeta_limpia(nombre: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fichacsirc-copias-{nombre}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let ruta = dir.join("config.json");
+        dir.join("config.json")
+    }
+
+    fn fecha(d: u32, h: u32, min: u32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(h, min, 0).unwrap()
+    }
+
+    #[test]
+    fn la_ultima_completa_no_se_purga() {
+        let ruta = carpeta_limpia("completa");
         let buena = m(json!({"base_url": "https://op", "api_key": "K", "favoritos": [1]}));
-        assert!(quizas_copiar(&ruta, &buena).unwrap().is_some());
-        assert!(quizas_copiar(&ruta, &buena).unwrap().is_none()); // sin cambios: nada
+        // la buena, hace dos semanas (ni entre las 10 ultimas ni en los 7 dias)
+        let nombre = quizas_copiar_a(&ruta, &buena, fecha(1, 10, 0)).unwrap().unwrap();
+        assert!(quizas_copiar_a(&ruta, &buena, fecha(1, 10, 5)).unwrap().is_none()); // sin cambios: nada
+        // y 15 rotas despues, hoy
         for i in 0..15 {
-            quizas_copiar(&ruta, &m(json!({"no_laborables": {i.to_string(): "x"}}))).unwrap();
+            quizas_copiar_a(&ruta, &m(json!({"no_laborables": {i.to_string(): "x"}})), fecha(15, 9, i)).unwrap();
         }
-        assert!(ultima_completa(&ruta).is_some());
+        let quedan = nombres(&carpeta(&ruta));
+        assert_eq!(quedan.len(), MAX_RECIENTES + 1, "las 10 ultimas y la completa: {quedan:?}");
+        assert_eq!(ultima_completa(&ruta).map(|c| c.0), Some(nombre));
         assert_eq!(resumen(&buena), "1 favorita");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn se_guardan_10_ultimas_y_una_por_dia_de_la_semana() {
+        let ruta = carpeta_limpia("dias");
+        let ahora = fecha(11, 18, 0);
+        // 3 por dia durante 9 dias (27 copias distintas)
+        for dias in (0..=8).rev() {
+            for h in [9, 12, 15] {
+                let t = ahora - chrono::Duration::days(dias) - chrono::Duration::hours(18 - h);
+                quizas_copiar_a(&ruta, &m(json!({"base_url": "https://op", "api_key": "K", "n": format!("{dias}-{h}")})), t).unwrap();
+            }
+        }
+        let quedan = nombres(&carpeta(&ruta));
+        let dias: std::collections::HashSet<String> = quedan.iter().map(|n| n[7..15].to_string()).collect();
+        for d in 0..7 {
+            assert!(dias.contains(&(ahora - chrono::Duration::days(d)).format("%Y%m%d").to_string()));
+        }
+        assert!(!dias.contains(&(ahora - chrono::Duration::days(8)).format("%Y%m%d").to_string()));
+        // las 10 ultimas (hoy y los 3 dias de antes) + 1 por dia de los otros 3
+        assert_eq!(quedan.len(), 13);
+    }
+
+    #[test]
+    fn las_del_mismo_segundo_en_su_orden() {
+        let ruta = carpeta_limpia("segundo");
+        let t = fecha(11, 10, 0);
+        for i in 0..12 {
+            quizas_copiar_a(&ruta, &m(json!({"n": i})), t).unwrap();
+        }
+        let v = nombres(&carpeta(&ruta));
+        assert_eq!(v.len(), MAX_RECIENTES); // ninguna completa, todas del mismo dia
+        assert_eq!(v[0], "config-20261111-100000-11.json");
+        assert_eq!(v[1], "config-20261111-100000-10.json");
+        assert_eq!(v[9], "config-20261111-100000-2.json");
+        assert_eq!(sufijo("config-20261111-100000.json"), 0);
     }
 }

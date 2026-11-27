@@ -46,12 +46,13 @@ VOLATILES = {
     "pin_sugerencia_hasta", "aviso_aplicaciones", "ultima_actividad",
     "permisos_anio_revisado", "recordatorio_ejecutable", "aviso_mes_visto",
     "nueva_tarea_proyecto", "proyectos_desplegados", "pestana_tareas",
+    "recordatorio_ajustado",            # (los anota la 4.x)
 }
 # Credenciales y PIN: ni se exportan ni vuelven al restaurar.
 SECRETOS = ("api_key", "inari_token")
 PIN = ("pin", "pin_intentos", "pin_auto_min", "pin_sugerencia_hasta")
 # De este equipo (no viajan a otro): bandeja e inicio con Windows.
-DE_ESTE_EQUIPO = ("bandeja",)
+DE_ESTE_EQUIPO = ("bandeja", "inicio_windows")
 # Sin esto la app no puede conectar con ProyectosTIC.
 CONEXION = ("base_url", "api_key")
 
