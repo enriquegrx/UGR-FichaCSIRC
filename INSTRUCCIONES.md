@@ -87,7 +87,9 @@ aviso diario de fichaje ni icono junto al reloj.
 > Aplicaciones y elige **«Reemplazar»**.
 >
 > 🍏 En Mac no hay todavía aviso diario de fichaje ni icono en la barra de
-> menús.
+> menús. Si en la versión 3 lo tenías activado, ese aviso puede seguir
+> saliendo y la app no lo quita: mira *«Sale el aviso diario en Mac»* en la
+> sección 7.
 >
 > 🖱️ En Mac, el **botón derecho** de estas instrucciones es el clic secundario
 > (dos dedos en el trackpad) o **Ctrl+clic**.
@@ -524,6 +526,7 @@ para que no tengas que saltar de una herramienta a otra.
 | «FichaCSIRC no ha podido abrir su ventana» | Pasa si la abre un instalador lanzado desde las descargas del navegador. Cierra el aviso y ábrela desde el escritorio o el menú Inicio. |
 | Varios iconos de FichaCSIRC en Launchpad (Mac) | Son copias viejas: deja solo la de Aplicaciones y manda el resto a la Papelera (suelen estar en Descargas). Si siguen saliendo, `killall Dock` en Terminal. |
 | El aviso diario de fichaje no salta | Abre FichaCSIRC una vez: si el aviso apuntaba a una instalación vieja, la app lo reprograma sola a la misma hora. |
+| Sale el aviso diario en Mac (y no se puede quitar desde la app) | Es el de la versión 3, que se queda programado. Abre *Terminal* y escribe `launchctl unload ~/Library/LaunchAgents/es.ugr.fichacsirc.recordatorio.plist` y después `rm ~/Library/LaunchAgents/es.ugr.fichacsirc.recordatorio.plist`. |
 | He olvidado el PIN | En la pantalla del PIN, *He olvidado el PIN*: se borra la configuración de este equipo y empiezas de nuevo con el asistente (necesitarás tu API key, sección 2). Tus horas no se tocan. |
 | El indicador **● INARI** está en rojo | Revisa tu token en *Herramientas → Integraciones (INARI)…* y prueba la conexión (solo aplica a SisGes). |
 | Cualquier otra cosa rara 🐛 | *Ayuda → Copiar diagnóstico* copia un texto con el estado de la aplicación (sin tu API key ni tu PIN): pégalo en un correo a quien te ayude. |

@@ -40,8 +40,8 @@ debajo, cómo estaban hechas las anteriores.
 
 **Con quién más habla**
 - **INARI**, para el teletrabajo de SisGes (si lo activas).
-- **GitHub**, para saber si hay una versión nueva: avisa, descarga el
-  instalador y lo abre.
+- **GitHub**, para saber si hay una versión nueva: avisa y, en Windows,
+  descarga el instalador y lo abre; en Mac y Linux abre su página.
 - **Windows**, para el aviso diario de fichaje (Programador de tareas), el
   icono junto al reloj y arrancar con el equipo.
 

@@ -53,9 +53,16 @@ Ver `README.md` para la definición completa y el historial de decisiones.
   solo lo que cambia. Duplicar no tiene operación en la API: se lee el árbol
   nivel a nivel (filtro `parent`) y la interfaz crea cada copia de arriba
   abajo, sin avisos (`notify=false`), parando en la que falle.
-- CI: `rust.yml` (ramas `rust/**`: tests de Rust e instaladores de pruebas como
-  artefactos) y `release.yml` (al etiquetar: tests, compila producción en los
-  tres sistemas y publica; con guion en la etiqueta, pre-release).
+- CI: `rust.yml` (ramas `rust/**`: tests de Rust, tests de Python con las
+  pruebas de humo de `web/`, e instaladores de pruebas como artefactos),
+  `release.yml` (al etiquetar: tests, compila producción en los tres sistemas
+  y publica; con guion en la etiqueta, pre-release), `tests.yml` (push a main
+  y pull requests: tests de Python) y `experimento.yml` (la 3.x, ver abajo).
+  Permisos de solo lectura salvo el job `publicar` de `release.yml`.
+- Un test (`tests/test_web_api.py`, `TestFicherosWeb`) lee el `match` de
+  `tauri/src/api.rs`: todo método que llama el JS tiene que tener su rama, y
+  las ramas que no llaman a `exigir_desbloqueo` (no piden el PIN) son las de la
+  lista `SIN_PIN_RUST`. Una rama nueva sin PIN obliga a decidirlo y anotarla.
 
 ## Estructura de la versión 3 (Python)
 Lo que sigue describe la app de Python (3.0 a 3.2.2). Ya no se publica, pero su
@@ -89,8 +96,10 @@ código se conserva y se mantiene a la par.
 - `build_exe.bat` — empaqueta Windows con PyInstaller (`--onedir --noupx`, modo
   carpeta: el `.exe` + su `_internal`); CI en `.github/workflows`.
 - `build_macos.sh` — empaqueta macOS como `.app` y `.dmg`; CI genera `arm64` y `x64`.
-- `.github/workflows/experimento.yml` — en ramas `experimento/**` construye lo
-  mismo que la release (instalador + dmg) como artefactos, sin publicar.
+- `.github/workflows/experimento.yml` — en ramas `experimento/**` y `mejoras/**`
+  construye la 3.x (instalador de Windows, dmg y .deb/AppImage) como artefactos,
+  sin publicar. Es lo que publicaba `release.yml` hasta la 3.2.2; el de ahora
+  publica la 4.x y ya no tiene nada de PyInstaller.
 - `instalador.iss` + `build_instalador.bat` — instalador único (Inno Setup); la CI lo
   genera y lo publica como **único artefacto Windows** de cada Release. Ya NO se
   publican `.exe` sueltos: con `--onedir` el ejecutable necesita su `_internal` al
@@ -102,11 +111,18 @@ código se conserva y se mantiene a la par.
 - Las actividades se resuelven vía `POST /api/v3/time_entries/form`
   (el endpoint `available_time_entry_activities` da 404 en esta instancia).
 - 403 al listar tareas de un proyecto = sin permiso (normal), tratar con aviso amable.
-- La config vive junto al script. En apps empaquetadas se guarda en `%APPDATA%\FichaCSIRC`
-  en Windows y `~/Library/Application Support/FichaCSIRC` en macOS; la variable de entorno
-  `FICHACSIRC_CONFIG` puede apuntar a otra ruta (la usan los tests).
-- El recordatorio diario automatico usa `schtasks` en Windows y un LaunchAgent
-  de usuario (`launchd`) en macOS.
+- La config (`config.json`) vive en `%APPDATA%\FichaCSIRC` en Windows,
+  `~/Library/Application Support/FichaCSIRC` en macOS y `~/.config/FichaCSIRC`
+  (o `$XDG_CONFIG_HOME`) en Linux (`tauri/src/config.rs`); la 4.0 en producción
+  usa la MISMA que la 3.x, y la de pruebas, `FichaCSIRC-rust`. La variable de
+  entorno `FICHACSIRC_CONFIG` puede apuntar a otra ruta (la usan los tests y los
+  lanzadores de Linux de la 3.x). En la 3.x sin empaquetar vivía junto al script.
+- El aviso diario: en la 4.0, solo Windows (`schtasks`). En la 3.x, además, un
+  LaunchAgent de usuario (`launchd`) en macOS y un temporizador de systemd en
+  Linux. OJO: la 4.0 no retira el LaunchAgent de la 3.x en Mac
+  (`~/Library/LaunchAgents/es.ugr.fichacsirc.recordatorio.plist`): sigue
+  lanzando `--recordatorio` cada día y la app no lo puede quitar (pendiente;
+  mientras, INSTRUCCIONES explica cómo borrarlo a mano).
 
 ## Al cerrar una version (checklist, NO saltarse)
 Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquetar:
@@ -129,6 +145,10 @@ Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquet
 8. `cargo test` en `tauri/`, en verde y sin avisos.
 9. Una etiqueta con guion (`v4.0.0-rc.4`) sale como pre-release: nadie la recibe
    sola. Las pre-releases no se ven entre si: se instalan con su enlace.
+10. No etiquetar con una release en curso Y otra esperando: el grupo de
+   `concurrency` de `release.yml` guarda una en curso y una pendiente, y una
+   tercera etiqueta CANCELA la pendiente (esa versión no se publica, sin ningún
+   job fallido). Si pasa, relanzar la cancelada desde Actions.
 
 ## Hecho recientemente
 - Revisión UX aplicada (jul 2026): quick wins + llamadas a la API en hilos en la
@@ -481,7 +501,10 @@ Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquet
     empezar** y sus apps de macOS no se publicaron. Con el grupo de concurrencia
     las releases van **en fila de una en una**, nunca se pelean por los runners y
     un cuelgue solo retrasa, no bloquea. `cancel-in-progress: false` a proposito:
-    cancelar la anterior dejaria una release sin sus artefactos.
+    cancelar la anterior dejaria una release sin sus artefactos. (Corregido
+    despues: no es una fila sin fin. GitHub guarda una en curso y UNA pendiente
+    por grupo; una tercera etiqueta cancela la pendiente. Ver el punto 10 del
+    checklist.)
   - `build_macos.sh` no pasaba `--add-data NOVEDADES.md`, que si pasa el job de
     Windows: en Mac *Ayuda -> Novedades* salia con el texto de fallback. Al
     tocar las opciones de empaquetado hay que mirar **los dos** sitios, porque
@@ -533,6 +556,36 @@ Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquet
     suma esas horas con UNA consulta por rango (`entradas_rango`, filtro `<>d`)
     y se cachea en `_USADAS_PT` para no bloquear la interfaz.
 
+- v4.0.0, rc.1 a rc.8 (20 a 26 nov 2026, pre-releases): **motor en Rust y
+  ventana en Tauri 2**, con la misma `web/` (lo de la sección «Versión 4»).
+  - Por qué: el instalador de PyInstaller pesaba y Windows bloqueaba sus
+    ficheros al instalar o actualizar; con Rust son ~3 MB sin Python dentro.
+    Los cálculos se comparan con los de Python (`tests/paridad_rust.py`), y
+    cada función nueva se escribe en los dos motores.
+  - **Sustituye a la 3.x** al instalarse (`tauri/nsis/hooks.nsh`), sin su
+    desinstalador de Inno porque borraría la tarea del aviso diario; la app la
+    reapunta al exe nuevo (`sistema::reparar_recordatorio`). Solo Windows: en
+    Mac se arrastra el .dmg y el LaunchAgent de la 3.x se queda (ver «Reglas»).
+  - **Tareas de ProyectosTIC** (rc.4 a rc.8): crear, modificar y duplicar, con
+    plantillas de tarea; botón «Tareas» en la barra (rc.5) solo a quien
+    ProyectosTIC deja; **Asignada a** (rc.8) con `available_assignees`.
+  - **Buscar tarea en árbol** (rc.6): proyectos que se despliegan; config
+    `proyectos_desplegados` (lo que se dejó abierto) y `proyectos_ocultos`
+    (Herramientas > Proyectos visibles: solo en la app, en ProyectosTIC no
+    cambia nada).
+  - **Favoritas a la vista** (rc.7): pestañas Habituales/Favoritas en la caja
+    (config `pestana_tareas`) y *Mis favoritas* para ordenarlas (el orden es el
+    de `favoritos`). Copiar varios días y pegarlos en otros, con un Deshacer.
+  - Barra de la semana fija arriba (tras la rc.8): en un portátil se perdía.
+  - CI (tras la rc.8): permisos de solo lectura salvo el job `publicar`,
+    límites de tiempo por paso en los de Rust, `rust.yml` pasa también los
+    tests de Python y el humo (antes solo se veían al etiquetar), y la release
+    no guarda caché de Rust (una etiqueta no puede leer la de otra ni la de
+    las ramas `rust/**`, así que compila siempre en frío). Tests que leen
+    `api.rs` (ver «Versión 4») y `tests/test_workflows.py`. Según la revisión
+    de la rc.8, la rc.7 se quedó colgada en el job de mac-x64; sin el log, la causa
+    no está confirmada (lo probable: compilar en frío dos perfiles, debug para
+    `cargo test` y release con LTO para el instalador, en el Mac Intel).
 - v3.2.2 (nov 2026): **config perdida en la 3.2.0.** Un usuario (el propio
   autor) se quedo con config.json solo con `no_laborables`: el choque de la
   3.2.0 (dos guardados con el mismo .tmp) dejo el fichero roto un instante, la
@@ -763,9 +816,11 @@ Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquet
     habituales, formulario más denso).
 
 ## Tests
-- Rust: `cargo test` en `tauri/` (67 tests en la 4.0.0-rc.4), en cada módulo.
-- Python: `python -m unittest discover -s tests -t .` (o `run_tests.bat`), 323
-  tests en la 4.0.0-rc.4 con la red simulada. Incluyen las pruebas de humo de
+- Rust: `cargo test` en `tauri/` (77 tests tras la 4.0.0-rc.8, 3 de ellos
+  ignorados), en cada módulo.
+- Python: `python -m unittest discover -s tests -t .` (o `run_tests.bat`), 341
+  tests tras la 4.0.0-rc.8 con la red simulada (`test_workflows.py` mira los
+  workflows de `.github`). Incluyen las pruebas de humo de
   la ventana (`web/humo.js`, en Edge o Chrome sin ventana). El reparto de abajo
   es el de la 3.0 y se deja como referencia:
   - `test_fichacsirc.py` (109) — motor: duraciones ISO, jornada/verano, parsing y

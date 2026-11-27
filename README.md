@@ -44,7 +44,16 @@ de la 3 (de la 3.1.4 a la 3.2.2).
   semanal.
 - ➕ Añadir apuntes de horas a uno o varios días a la vez.
 - 🔎 Usar tareas favoritas, buscar tareas por proyecto o buscar en todos los
-  proyectos accesibles.
+  proyectos accesibles. *Buscar tarea* y el campo Tarea enseñan los proyectos
+  en **árbol**, que recuerda los que se dejaron desplegados
+  (`proyectos_desplegados`).
+- ⭐ **Favoritas a la vista**: la caja de las habituales tiene las pestañas
+  *Habituales* y *Favoritas* y se abre en la que se dejó (`pestana_tareas`);
+  **Mis favoritas** (*Herramientas*) las ordena, y ese orden es el de la
+  pestaña y el del campo Tarea (el de `favoritos`).
+- 👁️ **Proyectos visibles** (*Herramientas*, o «No mostrar» en el árbol): quita
+  de la búsqueda de tareas los proyectos en los que no se ficha
+  (`proyectos_ocultos`); en ProyectosTIC no cambia nada.
 - 🛠️ **Crear, modificar y duplicar tareas** de ProyectosTIC, solo en los
   proyectos donde el usuario tiene el permiso (los que traen el enlace
   `createWorkPackage`; se mira al arrancar, `Api.nueva_tarea_proyectos`):
@@ -60,7 +69,8 @@ de la 3 (de la 3.1.4 a la 3.2.2).
   quiere (`Api.duplicar_plan` lee el árbol y `Api.duplicar_una` crea cada
   copia, de arriba abajo y sin avisos: la API no tiene una operación para
   esto). En Rust, `tauri/src/tarea.rs`. La cabecera lo dice en broma: «Nivel
-  dios» o «Nivel loser».
+  dios» o «Nivel loser». *Nueva tarea* recuerda el último proyecto en que se
+  creó una (`nueva_tarea_proyecto`).
 - 💬 Recordar la actividad y el comentario habitual de cada tarea.
 - ✏️ Editar apuntes con doble clic y borrar varios apuntes seleccionados con
   posibilidad de deshacer.
@@ -97,7 +107,8 @@ de la 3 (de la 3.1.4 a la 3.2.2).
   tras N minutos sin usarla (`pin_auto_min`). Es un bloqueo de pantalla: en `config.json` solo se guarda un hash PBKDF2 con sal (`pin`) y
   los fallos (`pin_intentos`, con espera creciente). La API key sigue en claro
   para que el aviso diario funcione sin pedir nada; olvidar el PIN = borrar la
-  configuración y volver al asistente.
+  configuración y volver al asistente. **Bloquear** (arriba a la derecha,
+  *Archivo → Bloquear con el PIN* o Ctrl+L) tapa la ventana hasta escribirlo.
 - 🔄 Copiar el día anterior, copiar la semana anterior o aplicar plantillas de día
   típico.
 - 🏖️ Marcar festivos, vacaciones u otros días no laborables (nunca bloquean el fichaje).
@@ -234,6 +245,15 @@ En Mac el menú contextual se abre con clic secundario o con **Ctrl+clic**. En
 la 4.0 el Mac no tiene todavía aviso diario de fichaje ni icono en la barra de
 menús, y al salir una versión nueva la app abre su página para descargarla.
 
+Quien tuviera **activado el aviso diario en la 3.x** lo puede seguir viendo:
+la 3.x lo programaba con un LaunchAgent que la 4.0 no retira ni puede quitar
+desde la app. Se quita desde Terminal:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/es.ugr.fichacsirc.recordatorio.plist
+rm ~/Library/LaunchAgents/es.ugr.fichacsirc.recordatorio.plist
+```
+
 ### Linux
 
 - Ubuntu y Debian: el `.deb` de la release (`sudo apt install ./FichaCSIRC_*.deb`).
@@ -306,7 +326,7 @@ de la raíz, son de la versión 3.
 | `bandeja.py` | Icono en la bandeja (pystray) e inicio con Windows; solo Windows. |
 | `web/humo.js` + `tests/test_js_humo.py` | Pruebas de humo de la interfaz en Edge/Chrome sin ventana (se saltan sin navegador; desde Git Bash no arranca el navegador: usar PowerShell/cmd). |
 | `TECNOLOGIA.md` | Stack y plan de migración a Rust/Tauri, para usuarios; se empaqueta y se ve en Ayuda → Tecnología utilizada. |
-| `.github/workflows/` | `tests.yml` (tests de Python), `rust.yml` (en ramas `rust/**`: tests de Rust e instaladores de pruebas como artefactos, sin publicar) y `release.yml` (publica la 4.x al etiquetar). |
+| `.github/workflows/` | `tests.yml` (tests de Python en main y en pull requests), `rust.yml` (en ramas `rust/**`: tests de Rust, tests de Python con las pruebas de humo, e instaladores de pruebas como artefactos, sin publicar), `release.yml` (publica la 4.x al etiquetar) y `experimento.yml` (en ramas `experimento/**` y `mejoras/**`: construye la 3.x como artefactos, sin publicar). |
 | `tests/` | Tests de Python: motor, clase `Api`, cliente INARI, copias, y las pruebas de humo de la ventana. `paridad_rust.py` compara los cálculos de Rust con los de Python sobre datos reales. Los tests de Rust van en cada módulo de `tauri/src/`. |
 
 Otros documentos:
@@ -370,7 +390,10 @@ python -m unittest discover -s tests -t .
 No usan la red real: simulan la API y escriben una configuración temporal
 mediante `FICHACSIRC_CONFIG`. Toda función nueva de la interfaz tiene que
 existir en `tauri/src/api.rs`, en la clase `Api` de `registrar_web.py` y en
-`web/demo.js`; hay un test que lo comprueba para las dos últimas.
+`web/demo.js`; hay tests que lo comprueban para los tres (el de Rust lee el
+`match` de `api.rs`). Otro fija qué ramas de `api.rs` responden sin pedir el
+PIN (`SIN_PIN_RUST` en `tests/test_web_api.py`): una rama nueva sin
+`exigir_desbloqueo` hace fallar los tests hasta que se decide y se anota.
 
 La versión 3 se sigue pudiendo ejecutar con `python registrar_web.py`.
 
@@ -405,8 +428,13 @@ aplicaciones instaladas no la ven, porque miran la última release estable, y
 solo la instala quien tenga el enlace. Sirve para ensayar antes de que le
 llegue a nadie.
 
-Las ramas `rust/**` compilan en cada subida (`rust.yml`) y dejan los
-instaladores **de pruebas** como artefactos del run, sin publicar nada.
+Las ramas `rust/**` pasan los tests de Rust y de Python (con las pruebas de
+humo de la ventana) en cada subida (`rust.yml`) y dejan los instaladores **de
+pruebas** como artefactos del run, sin publicar nada.
+
+Con una release en curso, no subir dos etiquetas más: GitHub deja una en curso
+y una esperando, y la tercera cancela la que esperaba (esa versión no se
+publica). Si pasa, se vuelve a lanzar desde Actions.
 
 Los scripts `build_exe.bat`, `build_instalador.bat`, `build_macos.sh` y
 `build_linux.sh`, con `instalador.iss`, son los de la versión 3 (PyInstaller e
@@ -455,7 +483,9 @@ Inno Setup). Los detalles de mantenimiento están en
   están firmados con certificados comerciales. Las actualizaciones tampoco van
   firmadas todavía.
 - En macOS y Linux, la 4.0 no tiene aviso diario de fichaje ni icono junto al
-  reloj, y no instala sola las versiones nuevas: abre su página.
+  reloj, y no instala sola las versiones nuevas: abre su página. En Mac, el
+  aviso que hubiera programado la 3.x se queda y hay que quitarlo a mano (ver
+  *Instalación → macOS*).
 - La lista de festivos conocidos debe revisarse cada año.
 - En Windows necesita *Microsoft Edge WebView2 Runtime* (viene con Windows 11 y
   Windows 10 actualizado).
