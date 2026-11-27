@@ -322,7 +322,9 @@ pub async fn aplicar_plantilla_semana(e: &Estado, cfg: &Cfg, nombre: &str, lunes
 
 pub fn guardar_plantilla_dia(e: &Estado, iso: &str, nombre: &str) -> Result<Value, String> {
     let nombre = nombre.trim();
-    let aps = e.cargados(iso).unwrap_or_default();
+    // solo lo de ProyectosTIC: un slot de INARI (dia de teletrabajo) no lleva
+    // tarea y la plantilla fallaria cada vez que se aplicase (como en Python)
+    let aps: Vec<Apunte> = e.cargados(iso).unwrap_or_default().into_iter().filter(|a| a.destino != "inari").collect();
     if nombre.is_empty() {
         return Ok(json!({"error": "Ponle un nombre a la plantilla."}));
     }
@@ -652,14 +654,15 @@ pub async fn resumen_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32, hoy: NaiveD
             obj_mes += obj;
             // en un dia de teletrabajo con INARI cuentan sus horas (cubos disjuntos)
             let reg: f64 = match tt.get(&d.to_string()) {
-                Some(h) => {
+                Some(Some(h)) => {
                     if *h > 0.0 {
                         tt_horas += h;
                         tt_dias += 1;
                     }
                     *h
                 }
-                None => ap.map(|v| v.iter().map(|a| a.horas).sum()).unwrap_or(0.0),
+                Some(None) => 0.0,   // INARI sin leer
+                None => ap.map(|v| crate::reglas::horas_dia(v)).unwrap_or(0.0),
             };
             total += reg;
             if d <= hoy {
@@ -737,6 +740,17 @@ mod tests {
         assert!(emparejar_copia(&tres, &[], lab).is_empty());
         // sin ningun laborable por delante no se queda dando vueltas
         assert_eq!(emparejar_copia(&tres, &v(&["2026-11-12"]), |_| false), p(&[("2026-11-02", "2026-11-12")]));
+    }
+
+    /// Un dia de teletrabajo con INARI solo tiene slots: no hay nada de
+    /// ProyectosTIC que guardar (y no se toca la config).
+    #[test]
+    fn plantilla_de_un_dia_sin_los_slots_de_inari() {
+        let e = Estado::default();
+        let slot = Apunte { id: "4123".into(), horas: 3.0, actividad: "INARI · Teletrabajo".into(), destino: "inari".into(), ..Default::default() };
+        candado(&e.cache).insert("2026-11-12".into(), Some(vec![slot.clone(), Apunte { id: "4124".into(), ..slot }]));
+        let r = guardar_plantilla_dia(&e, "2026-11-12", "Teletrabajo").unwrap();
+        assert_eq!(r["error"], "Ese día no tiene apuntes de ProyectosTic que guardar.");
     }
 
     #[test]

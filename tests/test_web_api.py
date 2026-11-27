@@ -103,6 +103,22 @@ class TestDiaDePermisoImputado(Base):
         with self._con_enlace(), mock.patch.object(core, "horas_dia_permiso", return_value=7.0):
             self.assertEqual(web.estado_dia(L, ap)["estado"], "parcial")
 
+    def test_dia_completo_de_permiso_en_verano_no_es_exceso(self):
+        """En verano se fichan 5 h pero un dia de permiso son 7 (la oficial): el
+        objetivo es lo registrado, asi Por completar, las estadisticas y los
+        totales no lo cuentan como 2 h de mas (la tarjeta ya decia "Permiso")."""
+        julio = dt.date(2026, 7, 15)
+        ap = [apunte(1, 7, wp="99", act="Asuntos propios")]
+        with self._con_enlace(), mock.patch.object(core, "horas_dia_permiso", return_value=7.0):
+            self.assertEqual(core.jornada_de(julio), 5)
+            self.assertEqual(web.objetivo_dia(julio, ap), 7.0)
+            e = web.estado_dia(julio, ap)
+            self.assertEqual((e["estado"], e["obj"], e["exceso"]), ("permiso", 7.0, 0.0))
+            mas = ap + [apunte(2, 1)]
+            self.assertEqual(web.objetivo_dia(julio, mas), 8.0)
+            # un rato de permiso en verano: el objetivo de siempre
+            self.assertEqual(web.objetivo_dia(julio, [apunte(1, 2, wp="99", act="Asuntos propios")]), 5)
+
     def test_sin_enlace_se_compara_como_siempre(self):
         ap = [apunte(1, 8, wp="99", act="Asuntos propios")]
         e = web.estado_dia(L, ap)                 # catalogo por defecto: sin actividad
@@ -147,6 +163,23 @@ class TestFranja(Base):
         self.assertIn((10, "formacion"), claves)            # tarea+actividad por separado
         self.assertEqual(len(h["filas"]), 4)
         self.assertEqual(web.Api._habituales([], dt.date(2026, 9, 1))["filas"], [])
+
+    def test_inari_caido_no_cuenta_como_0h_ni_pregunta_cada_dia(self):
+        """Sin VPN: se pregunta a INARI una sola vez y esos dias no cuentan
+        (ni horas ni objetivo): la franja dice "INARI sin leer", no "faltan"."""
+        hoy = dt.date(2026, 10, 2)                  # viernes
+        apuntes = [dict(apunte(1, 7), fecha="2026-10-01")]
+        core.TELETRABAJO.update({"2026-10-02", "2026-09-29", "2026-09-30"})
+        with mock.patch.object(core, "entradas_rango", return_value=apuntes), \
+             mock.patch.object(web.destinos, "configurado", lambda: True), \
+             mock.patch.object(web.destinos, "horas_dia", side_effect=RuntimeError("sin VPN")) as m_h, \
+             mock.patch.object(web.dt, "date", wraps=dt.date) as m_date:
+            m_date.today.return_value = hoy
+            r = self.api.resumen_franja()
+        self.assertEqual(m_h.call_count, 1)
+        self.assertEqual((r["meses"][0]["texto"], r["meses"][0]["al_dia"]), ("INARI sin leer", False))
+        self.assertEqual(web.Api._texto_mes(3, 7, True), (False, "faltan 4h (INARI sin leer)"))
+        self.assertEqual(web.Api._texto_mes(7, 7, False), (True, "al día ✔"))
 
     def test_sin_red_sigue_mostrando_permisos(self):
         with mock.patch.object(core, "entradas_rango", side_effect=RuntimeError("red")):
@@ -376,6 +409,36 @@ class TestBorrarYMarcas(Base):
             r = self.api.deshacer()                     # Ctrl+Z otra vez: lo reintenta
         self.assertEqual((r["restaurados"], r["pendiente"], r["quedan"]), (1, False, 0))
         m_cr.assert_called_once()
+
+    def test_deshacer_lo_que_ya_no_existe_no_atasca_la_pila(self):
+        """Un apunte borrado desde la web de ProyectosTIC: Deshacer su alta
+        (borrarlo) ya esta hecho, y Deshacer una edicion suya se descarta.
+        Antes se reapilaban y ninguna accion anterior se podia deshacer."""
+        self._dia_cargado()
+        with mock.patch.object(core, "actualizar_entrada"), \
+             mock.patch.object(core, "crear_entrada", return_value=64077), \
+             mock.patch.object(core, "guardar_config_valores"):
+            self.api.editar(L.isoformat(), "8", "4")
+            self.api.editar(L.isoformat(), "7", "4")
+            self.api.anadir([M.isoformat()], "30", "3", "", "dev")
+        self.assertEqual(self.api.deshacer_estado()["quedan"], 3)
+        no_existe = RuntimeError("Error 404: not found")
+        with mock.patch.object(core, "eliminar_entrada", side_effect=no_existe):
+            r = self.api.deshacer()
+        self.assertEqual((r["restaurados"], r["errores"], r["pendiente"], r["quedan"]), (1, 0, False, 2))
+        with mock.patch.object(core, "actualizar_entrada", side_effect=no_existe):
+            r = self.api.deshacer()
+        self.assertEqual((r["restaurados"], r["errores"], r["pendiente"], r["quedan"]), (0, 1, False, 1))
+        self.assertIn("ya no existe", r["ultimo"])
+        with mock.patch.object(core, "actualizar_entrada") as m_ed:
+            self.assertEqual(self.api.deshacer()["restaurados"], 1)   # la primera, sigue ahi
+        m_ed.assert_called_once()
+        # un fallo de red si se reintenta
+        with mock.patch.object(core, "crear_entrada", return_value=5), \
+             mock.patch.object(core, "guardar_config_valores"):
+            self.api.anadir([M.isoformat()], "30", "1", "", "dev")
+        with mock.patch.object(core, "eliminar_entrada", side_effect=RuntimeError("Error 503: caido")):
+            self.assertTrue(self.api.deshacer()["pendiente"])
 
     def test_guardar_dia_valida_antes_de_tocar_nada(self):
         self._dia_cargado()
@@ -616,6 +679,18 @@ class TestBorrarYMarcas(Base):
         m_op.assert_not_called()
         self.assertEqual((r["eliminados"], r["puede_deshacer"]), (1, False))
 
+    def test_slot_inari_cargado_manda_aunque_la_web_diga_op(self):
+        # la web pone "op" cuando la fila no trae destino: manda lo cargado
+        self.api._cache[L.isoformat()] = [
+            {"id": 100, "horas": 2.0, "wp_titulo": "T", "actividad": "INARI · Teletrabajo",
+             "comentario": "", "wp_id": None, "destino": "inari"}]
+        with mock.patch.object(web.destinos, "borrar") as m_inari, \
+             mock.patch.object(core, "eliminar_entrada") as m_op:
+            r = self.api.eliminar([{"id": "100", "fecha": L.isoformat(), "destino": "op"}])
+        m_inari.assert_called_once_with("100")
+        m_op.assert_not_called()
+        self.assertEqual((r["eliminados"], r["puede_deshacer"]), (1, False))
+
     def test_accion_dia(self):
         iso = L.isoformat()
         with mock.patch.object(core, "guardar_config_valor"):
@@ -839,6 +914,17 @@ class TestDialogos(Base):
         self.assertEqual(r, {"ok": True, "horas": "3:00"})
         m_add.assert_called_once_with(L.isoformat(), "asuntos_particulares", 3.0)
         self.assertIn("error", self.api.anadir_permiso(L.isoformat(), "x", "abc"))
+
+    def test_permiso_en_dia_no_laborable_no_pide_confirmar(self):
+        core.NO_LABORABLES[L.isoformat()] = "festivo"
+        sabado = (LUNES - dt.timedelta(days=2)).isoformat()
+        with mock.patch.object(core, "permiso_disponible", return_value=1.0), \
+             mock.patch.object(core, "anadir_permiso") as m_add:
+            for iso in (L.isoformat(), sabado):
+                r = self.api.anadir_permiso(iso, "asuntos_particulares", "3:00")
+                self.assertNotIn("confirmar", r)
+                self.assertIn("no es laborable", r["error"])
+        m_add.assert_not_called()
 
     def test_permisos_del_anio_todo_o_nada(self):
         with mock.patch.object(core, "anadir_concesion") as m_add, \

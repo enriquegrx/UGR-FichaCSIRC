@@ -699,6 +699,10 @@
       ok([...s.options].some((o) => o.value === "Asuntos propios"), "no ofrece «Asuntos propios»");
       cerrarTodo();
     });
+    await prueba("Permisos: en fin de semana se rechaza el día antes de pedir confirmar el saldo", async () => {
+      const r = await api().anadir_permiso("2026-11-28", "sm", "20:00", false);   // sabado
+      ok(!r.confirmar && /no es laborable/.test(r.error || ""), `no rechaza el sábado: ${JSON.stringify(r)}`);
+    });
     await prueba("Permisos: elegir dónde se imputa lo local", async () => {
       dlgPermisos();
       ok(await hasta(() => dlg()?.querySelectorAll(".tarea-local-fila").length === 5), "sin las 5 filas");

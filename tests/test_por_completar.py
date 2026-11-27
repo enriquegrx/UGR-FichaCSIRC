@@ -133,6 +133,20 @@ class TestPorCompletar(unittest.TestCase):
         self.assertEqual((r["n_excesos"], r["sobra"]), (2, "5h"))
         self.assertEqual(r["modelo"], "2026-11-11")                   # un dia de mas no es modelo
 
+    def test_minutos_sueltos_no_dejan_dias_con_falta_0(self):
+        """Con un permiso de 1:20 el objetivo es 5,17 h; lo fichado vuelve de
+        ProyectosTIC en minutos (5 h 10 min = 5,1667): el dia esta completo,
+        no "falta 0h" para siempre. Con 0:25 (6,08 -> 6,0833), no "te pasas 0h"."""
+        self.apuntes = [ap("2026-11-09", "10", 5 + 10 / 60), ap("2026-11-10", "10", 6 + 5 / 60)]
+        objetivos = {"2026-11-09": 5.17, "2026-11-10": 6.08}
+        with mock.patch.object(web, "objetivo_dia", lambda d, ap, acts=None: objetivos.get(d.isoformat(), 7.0)):
+            r = self.api.por_completar(2026, hoy=HOY)
+            self.assertFalse({"2026-11-09", "2026-11-10"} & {x["iso"] for x in r["dias"]})
+            self.assertEqual(r["n_excesos"], 0)
+            c = self.api.completar_dias(["2026-11-09", "2026-11-10"], "20")
+        self.assertEqual((c["creados"], c["saltados"]), (0, 2))
+        self.assertEqual(web.horas_dia([ap("x", "1", 5 + 10 / 60)]), 5.17)
+
     def test_buscar_apuntes(self):
         self.apuntes[1]["comentario"] = "Renovación del certificado SSL"
         r = self.api.buscar_apuntes("certificado renovacion", 2026, hoy=HOY)

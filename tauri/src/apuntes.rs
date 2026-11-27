@@ -63,6 +63,12 @@ pub(crate) fn dia_corto(iso: &str) -> String {
     }
 }
 
+const CORREGIR_SLOT: &str = "Para corregir un slot de INARI, bórralo y vuelve a registrarlo.";
+
+fn es_inari(a: &Apunte) -> bool {
+    a.destino == "inari"
+}
+
 fn cliente(cfg: &Cfg) -> Result<Cliente, String> {
     Cliente::desde(cfg).map_err(|e| e.to_string())
 }
@@ -75,6 +81,16 @@ impl Estado {
 
     fn apunte(&self, fecha: &str, id: &str) -> Option<Apunte> {
         self.cargados(fecha)?.into_iter().find(|a| a.id == id)
+    }
+
+    /// Si borrar ese apunte es borrar un slot de INARI. Manda lo cargado: la
+    /// web pone "op" cuando no lo sabe (p. ej. la fila ya no esta en pantalla)
+    /// y el id de un slot es el de una tarea de Kanboard, no un time_entry.
+    fn es_slot(&self, fecha: &str, id: &str, destino_web: &str) -> bool {
+        match self.apunte(fecha, id) {
+            Some(a) => es_inari(&a),
+            None => destino_web == "inari",
+        }
     }
 
     pub fn quedan(&self) -> usize {
@@ -205,7 +221,7 @@ pub fn comprobar(e: &Estado, cfg: &Cfg, dias: &[String], wp_id: &str, horas: &Va
             continue;
         }
         let Ok(d) = NaiveDate::parse_from_str(i, "%Y-%m-%d") else { continue };
-        let reg: f64 = lista.iter().map(|a| a.horas).sum();
+        let reg = crate::reglas::horas_dia(&lista);
         let obj = reglas.objetivo_dia(d, aps.as_deref(), &acts);
         if reg + horas > obj + 0.001 {
             exceso.push(format!("{} ({} de {})", nombre_dia(i), fmt_horas(reg + horas), fmt_horas(obj)));
@@ -281,7 +297,7 @@ pub async fn eliminar(e: &Estado, cfg: &Cfg, items: &[Value]) -> Result<Value, S
     for it in items {
         let (id, fecha) = (texto_de(&it["id"]), texto_de(&it["fecha"]));
         dias.insert(fecha.clone());
-        if texto_de(&it["destino"]) == "inari" {
+        if e.es_slot(&fecha, &id, &texto_de(&it["destino"])) {
             // un slot de INARI no se puede recrear tal cual: sin Deshacer
             match crate::inari::Inari::desde(cfg).borrar_slot(&id).await {
                 Ok(()) => n_ok += 1,
@@ -316,6 +332,9 @@ pub async fn editar(e: &Estado, cfg: &Cfg, fecha: &str, id: &str, horas: &Value,
     let Some(a) = e.apunte(fecha, id) else {
         return Ok(json!({"error": "Ese apunte ya no está en la semana cargada (pulsa F5)."}));
     };
+    if es_inari(&a) {
+        return Ok(json!({"error": CORREGIR_SLOT}));
+    }
     let cli = cliente(cfg)?;
     let comentario = comentario.map(|c| c.trim().to_string()).unwrap_or_else(|| a.comentario.clone());
     let actividad = actividad.unwrap_or_else(|| a.actividad.clone());
@@ -344,6 +363,9 @@ pub async fn guardar_dia(e: &Estado, cfg: &Cfg, fecha: &str, cambios: &Value) ->
         if (h - a.horas).abs() < 0.001 && act == a.actividad {
             continue;
         }
+        if es_inari(a) {
+            return Ok(json!({"error": CORREGIR_SLOT}));
+        }
         editar.push((a.clone(), h, act));
     }
     let mut anadir = Vec::new();
@@ -369,7 +391,7 @@ pub async fn guardar_dia(e: &Estado, cfg: &Cfg, fecha: &str, cambios: &Value) ->
         }
     }
     for b in lista("borrar") {
-        if texto_de(&b["destino"]) == "inari" {
+        if e.es_slot(fecha, &texto_de(&b["id"]), &texto_de(&b["destino"])) {
             match crate::inari::Inari::desde(cfg).borrar_slot(&texto_de(&b["id"])).await {
                 Ok(()) => hechos += 1,
                 Err(err) => { errores += 1; ultimo = err; }
@@ -405,6 +427,9 @@ pub async fn mover(e: &Estado, cfg: &Cfg, fecha: &str, id: &str, destino: &str) 
     let Some(a) = e.apunte(fecha, id) else {
         return Ok(json!({"error": "Ese apunte ya no está en la semana cargada (pulsa F5)."}));
     };
+    if es_inari(&a) {
+        return Ok(json!({"error": "Un slot de INARI no se puede mover: bórralo y regístralo en el otro día."}));
+    }
     if destino == fecha {
         return Ok(json!({"ok": true}));
     }
@@ -435,8 +460,28 @@ fn con_estado(e: &Estado, mut v: Value) -> Value {
     v
 }
 
+#[derive(Debug, PartialEq)]
+enum Fallo {
+    YaHecho,
+    Descartar,
+    Reintentar,
+}
+
+/// Que hacer con un paso de Deshacer que ha fallado. Un 404 al borrar o al
+/// editar es que el apunte ya no existe (se quito desde la web, otra sesion):
+/// reintentarlo fallaria siempre y dejaria la pila atascada en ese paso.
+fn que_hacer_si_falla(p: &Paso, err: &ErrorOp) -> Fallo {
+    let no_existe = matches!(err, ErrorOp::Http(404)) || matches!(err, ErrorOp::Otro(s) if s.starts_with("Error 404"));
+    match p {
+        Paso::Borrar { .. } if no_existe => Fallo::YaHecho,
+        Paso::Editar { .. } if no_existe => Fallo::Descartar,
+        _ => Fallo::Reintentar,
+    }
+}
+
 /// Deshace la ULTIMA accion; lo que falle (sin red...) se queda en la pila
-/// para reintentarlo con el siguiente Ctrl+Z, en vez de perderse.
+/// para reintentarlo con el siguiente Ctrl+Z, en vez de perderse. Lo que ya
+/// no existe no se reintenta (ver que_hacer_si_falla).
 pub async fn deshacer(e: &Estado, cfg: &Cfg) -> Result<Value, String> {
     let accion = candado(&e.pila).pop();
     let Some(accion) = accion else {
@@ -471,11 +516,21 @@ pub async fn deshacer(e: &Estado, cfg: &Cfg) -> Result<Value, String> {
         };
         match r {
             Ok(()) => restaurados += 1,
-            Err(err) => {
-                errores += 1;
-                ultimo = err.to_string();
-                fallidos.push(p.clone());
-            }
+            Err(err) => match que_hacer_si_falla(p, &err) {
+                // borrar lo que ya no existe: ya esta como se queria
+                Fallo::YaHecho => restaurados += 1,
+                // editar lo que ya no existe: no se arreglara reintentando y
+                // taparia todo lo anterior de la pila; se descarta y se dice
+                Fallo::Descartar => {
+                    errores += 1;
+                    ultimo = "ese apunte ya no existe en ProyectosTIC (se ha quitado de Deshacer)".into();
+                }
+                Fallo::Reintentar => {
+                    errores += 1;
+                    ultimo = err.to_string();
+                    fallidos.push(p.clone());
+                }
+            },
         }
     }
     let pendiente = !fallidos.is_empty();
@@ -535,6 +590,47 @@ mod tests {
         candado(&e.ids).insert("200".into(), "300".into());
         assert_eq!(e.id_actual("100"), "300");
         assert_eq!(e.id_actual("7"), "7");
+    }
+
+    /// Un slot de INARI (id de tarea de Kanboard) nunca va a /time_entries:
+    /// editar, editar el dia y mover lo rechazan antes de salir a la red
+    /// (los mismos textos que Python), y borrar decide por lo cargado.
+    #[test]
+    fn los_slots_de_inari_no_se_tocan_como_apuntes() {
+        let slot = Apunte { id: "4123".into(), horas: 3.0, actividad: "INARI · Teletrabajo".into(), destino: "inari".into(), ..Default::default() };
+        let e = estado_con("2026-11-12", Some(vec![slot, ap("64077", "10", 2.0)]));
+        let c = cfg();
+        let r = tauri::async_runtime::block_on(editar(&e, &c, "2026-11-12", "4123", &json!(4), None, None)).unwrap();
+        assert_eq!(r["error"], CORREGIR_SLOT);
+        let r = tauri::async_runtime::block_on(guardar_dia(&e, &c, "2026-11-12",
+            &json!({"editar": [{"id": "4123", "horas": "4"}]}))).unwrap();
+        assert_eq!(r["error"], CORREGIR_SLOT);
+        let r = tauri::async_runtime::block_on(mover(&e, &c, "2026-11-12", "4123", "2026-11-13")).unwrap();
+        assert!(r["error"].as_str().unwrap().starts_with("Un slot de INARI no se puede mover"));
+        assert_eq!(e.quedan(), 0);
+        // la web pone "op" si no lo sabe: manda lo cargado
+        assert!(e.es_slot("2026-11-12", "4123", "op"));
+        assert!(!e.es_slot("2026-11-12", "64077", "inari"));
+        assert!(e.es_slot("2026-11-20", "9", "inari"));     // sin cargar: lo que diga la web
+        assert!(!e.es_slot("2026-11-20", "9", ""));
+    }
+
+    /// Lo que ya no existe en ProyectosTIC (404) no se reintenta: borrarlo ya
+    /// esta hecho y editarlo se descarta; lo demas (sin red, 5xx...) si.
+    #[test]
+    fn deshacer_lo_que_ya_no_existe() {
+        let borrar = Paso::Borrar { id: "64077".into() };
+        let editar = Paso::Editar { id: "7".into(), horas: 2.0, comentario: String::new(), actividad: String::new(), wp_id: "10".into() };
+        let crear = Paso::Crear { fecha: "2026-11-10".into(), wp_id: "10".into(), horas: 2.0, comentario: String::new(),
+                                  actividad: String::new(), id_original: "8".into() };
+        let no_existe = ErrorOp::Otro("Error 404: not found".into());
+        assert_eq!(que_hacer_si_falla(&borrar, &no_existe), Fallo::YaHecho);
+        assert_eq!(que_hacer_si_falla(&borrar, &ErrorOp::Http(404)), Fallo::YaHecho);
+        assert_eq!(que_hacer_si_falla(&editar, &no_existe), Fallo::Descartar);
+        assert_eq!(que_hacer_si_falla(&crear, &no_existe), Fallo::Reintentar);
+        assert_eq!(que_hacer_si_falla(&borrar, &ErrorOp::Red("sin red".into())), Fallo::Reintentar);
+        assert_eq!(que_hacer_si_falla(&editar, &ErrorOp::Http(503)), Fallo::Reintentar);
+        assert_eq!(que_hacer_si_falla(&borrar, &ErrorOp::Otro("Error 422: no".into())), Fallo::Reintentar);
     }
 
     #[test]

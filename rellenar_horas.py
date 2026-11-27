@@ -1498,6 +1498,18 @@ def horas_permiso(fecha_iso):
     return round(total, 2)
 
 
+def dia_sin_permiso(fecha_iso):
+    """Por que ese dia no admite un permiso (texto), o None si lo admite."""
+    try:
+        dia = dt.date.fromisoformat(fecha_iso)
+    except (TypeError, ValueError):
+        return "Fecha no válida."
+    # En un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin motivo.
+    if dia.weekday() >= 5 or es_no_laborable(fecha_iso):
+        return "Ese día no es laborable: un permiso solo se pone en un día de trabajo."
+    return None
+
+
 def anadir_permiso(fecha_iso, tipo_id, horas):
     """Añade un permiso de 'horas' al dia. Lanza ValueError si no es valido.
 
@@ -1508,10 +1520,10 @@ def anadir_permiso(fecha_iso, tipo_id, horas):
         raise ValueError("Las horas del permiso deben ser un número positivo.")
     if tipo_permiso(tipo_id) is None:
         raise ValueError("Tipo de permiso desconocido.")
-    try:
-        dia = dt.date.fromisoformat(fecha_iso)
-    except ValueError:
-        raise ValueError("Fecha no válida.")
+    motivo = dia_sin_permiso(fecha_iso)
+    if motivo:
+        raise ValueError(motivo)
+    dia = dt.date.fromisoformat(fecha_iso)
     # Tope: lo que valga un dia completo de permiso (7 h) o la jornada si fuera
     # mayor. Con jornada fichada 6,5 h un dia entero de permiso son 7 h, asi que
     # no se puede topar en la jornada o no dejaria registrarlo.
@@ -1555,7 +1567,11 @@ def permiso_usadas(tipo_id, anio=None):
     """Horas de ese tipo MARCADAS EN EL DIA (permiso local).
 
     Sin 'anio': todas desde permisos_desde() (lo que cuenta para el saldo). Con
-    'anio': solo las de ese año (dato informativo)."""
+    'anio': solo las de ese año (dato informativo).
+
+    No cuentan las de un dia que ya no es laborable (un festivo importado
+    despues, vacaciones...) ni las de un fin de semana: la tarjeta no las
+    muestra y el saldo bajaba sin que se viera por que."""
     desde = permisos_desde()
     total = 0.0
     for fecha, ps in PERMISOS.items():
@@ -1564,6 +1580,8 @@ def permiso_usadas(tipo_id, anio=None):
         except ValueError:
             continue
         if (d.year != anio) if anio is not None else (d < desde):
+            continue
+        if d.weekday() >= 5 or es_no_laborable(fecha):
             continue
         for p in ps:
             if p.get("tipo") == tipo_id:
@@ -1588,8 +1606,17 @@ def actividad_de_permiso(tipo_id):
 
 
 def fijar_actividad_permiso(tipo_id, actividad):
-    """Enlaza (o desenlaza, con '') un tipo de permiso con una actividad."""
+    """Enlaza (o desenlaza, con '') un tipo de permiso con una actividad.
+
+    Lanza ValueError si otro tipo ya va con esa actividad: sus horas se
+    descontarian de los dos saldos a la vez."""
     actividad = (actividad or "").strip()
+    for t in permisos_tipos():
+        if (actividad and t["id"] != tipo_id
+                and str(t.get("actividad") or "").strip().lower() == actividad.lower()):
+            otro = t.get("nombre", t["id"])
+            raise ValueError(f"La actividad «{actividad}» ya va con «{otro}»: sus horas se "
+                             f"descontarían de los dos permisos. Elige otra o quítasela antes a «{otro}».")
     nuevos = []
     for t in permisos_tipos():
         t = dict(t)
@@ -1930,7 +1957,8 @@ def dias_pendientes_semana(referencia=None, incluir_futuros=False):
         if not obj:
             continue
         try:
-            reg = sum(a["horas"] for a in entradas_dia(d.isoformat()))
+            # a centesimas: ProyectosTIC guarda minutos (5,17 h vuelven como 5,1667)
+            reg = round(sum(a["horas"] for a in entradas_dia(d.isoformat())), 2)
         except Exception:
             return None
         if reg < obj - 0.001:

@@ -305,7 +305,8 @@ pub async fn dias_pendientes(e: &Estado, cfg: &Cfg, hoy: NaiveDate) -> Option<Ve
         if obj == 0.0 {
             continue;
         }
-        let reg: f64 = aps.iter().filter(|a| a.fecha == d.to_string()).map(|a| a.horas).sum();
+        let del_dia: Vec<_> = aps.iter().filter(|a| a.fecha == d.to_string()).cloned().collect();
+        let reg = crate::reglas::horas_dia(&del_dia);
         if reg < obj - 0.001 {
             out.push((d, reg, obj));
         }
@@ -374,7 +375,7 @@ pub async fn aviso_fichar(e: &Estado, cfg: &Cfg, iso: &str, wp_id: &str, horas: 
     let mut pend: Vec<_> = candado(&e.pendientes).iter().filter(|(x, _, _)| *x != d).cloned().collect();
     if let Ok(uid) = e.uid(&cli).await {
         if let Ok(aps) = cli.entradas_rango(&uid, iso, iso).await {
-            let reg: f64 = aps.iter().map(|a| a.horas).sum();
+            let reg = crate::reglas::horas_dia(&aps);
             let obj = Reglas::desde(cfg).objetivo_de(d);
             if reg < obj - 0.001 {
                 pend.push((d, reg, obj));

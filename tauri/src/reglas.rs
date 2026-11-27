@@ -38,6 +38,13 @@ pub fn parsear_horas(txt: &str) -> Option<f64> {
     Some(redondear(h, 2))
 }
 
+/// Lo registrado en un dia, a centesimas como lo pinta la tarjeta.
+/// ProyectosTIC guarda minutos: 5,17 h vuelven como 5,1667 y, sin redondear,
+/// un dia con un permiso de 1:20 quedaba para siempre «falta 0h».
+pub fn horas_dia(apuntes: &[Apunte]) -> f64 {
+    redondear(apuntes.iter().map(|a| a.horas).sum(), 2)
+}
+
 /// Horas de un valor de la config: numero o texto.
 pub fn horas_de_valor(v: &Value) -> Option<f64> {
     match v {
@@ -271,10 +278,14 @@ impl Reglas {
         self.permisos_desde.unwrap_or_else(|| NaiveDate::from_ymd_opt(hoy.year(), 1, 1).unwrap())
     }
 
-    /// Horas de ese tipo MARCADAS en el dia desde 'desde' (permiso local).
+    /// Horas de ese tipo MARCADAS en el dia desde 'desde' (permiso local). No
+    /// cuentan las de un dia que ya no es laborable (festivo importado despues,
+    /// vacaciones...) ni las de un fin de semana: la tarjeta no las muestra.
     pub fn permiso_usadas_local(&self, tipo: &str, desde: NaiveDate) -> f64 {
         let total: f64 = self.permisos.iter()
-            .filter(|(iso, _)| NaiveDate::parse_from_str(iso, "%Y-%m-%d").map(|d| d >= desde).unwrap_or(false))
+            .filter(|(iso, _)| NaiveDate::parse_from_str(iso, "%Y-%m-%d")
+                .map(|d| d >= desde && d.weekday().num_days_from_monday() < 5).unwrap_or(false))
+            .filter(|(iso, _)| !self.es_no_laborable(iso))
             .flat_map(|(_, ps)| ps.iter().filter(|(t, _)| t == tipo).map(|(_, h)| *h))
             .sum();
         redondear(total, 2)
@@ -304,15 +315,36 @@ impl Reglas {
         self.tipos.iter().map(|t| t.actividad.to_lowercase()).filter(|a| !a.is_empty()).collect()
     }
 
+    /// Horas de un dia imputadas con una actividad de permiso.
+    fn horas_permiso_pt(apuntes: &[Apunte], acts: &HashSet<String>) -> f64 {
+        apuntes.iter().filter(|a| acts.contains(&a.actividad.trim().to_lowercase())).map(|a| a.horas).sum()
+    }
+
+    /// Un dia entero de permiso imputado (horas de actividad de permiso >= la
+    /// jornada oficial): ni falta ni sobra, tambien en verano.
+    fn es_dia_permiso_pt(&self, h_permiso_pt: f64) -> bool {
+        h_permiso_pt > 0.0 && h_permiso_pt >= self.horas_dia_permiso - 0.01
+    }
+
     /// Objetivo contando los permisos IMPUTADOS como actividad: van en jornada
     /// oficial, asi que ese dia el objetivo suma el desayuno (no en verano).
+    /// Un dia entero de permiso imputado tiene de objetivo lo registrado (como
+    /// minimo el de siempre): asi la tarjeta, Por completar, las estadisticas
+    /// y los totales lo cuentan igual, sin falta ni exceso (en verano, 7 h de
+    /// asuntos propios no son «2 h de mas»).
     pub fn objetivo_dia(&self, d: NaiveDate, apuntes: Option<&[Apunte]>, acts: &HashSet<String>) -> f64 {
         let obj = self.objetivo_de(d);
         let ap = match apuntes {
             Some(a) if !a.is_empty() => a,
             _ => return obj,
         };
-        if obj == 0.0 || self.es_verano(d) {
+        if obj == 0.0 {
+            return obj;
+        }
+        if self.es_dia_permiso_pt(Self::horas_permiso_pt(ap, acts)) {
+            return obj.max(horas_dia(ap));
+        }
+        if self.es_verano(d) {
             return obj;
         }
         if ap.iter().any(|a| acts.contains(&a.actividad.trim().to_lowercase())) {
@@ -336,11 +368,11 @@ impl Reglas {
         let obj = self.objetivo_dia(d, apuntes, acts);
         let nolab = self.es_no_laborable(&iso);
         let lista: &[Apunte] = apuntes.unwrap_or(&[]);
-        let reg = if lista.is_empty() { 0.0 } else { redondear(lista.iter().map(|a| a.horas).sum(), 2) };
+        let reg = horas_dia(lista);
         let h_permiso = if nolab { 0.0 } else { self.horas_permiso(&iso) };
         let es_act_permiso = |a: &Apunte| acts.contains(&a.actividad.trim().to_lowercase());
-        let h_permiso_pt: f64 = lista.iter().filter(|a| es_act_permiso(a)).map(|a| a.horas).sum();
-        let dia_permiso_pt = h_permiso_pt > 0.0 && h_permiso_pt >= self.horas_dia_permiso - 0.01;
+        let h_permiso_pt = Self::horas_permiso_pt(lista, acts);
+        let dia_permiso_pt = self.es_dia_permiso_pt(h_permiso_pt);
         // imputado en ProyectosTIC (no solo marcado aqui)
         let (wp_guardia, wp_tele, wp_permiso) = (self.wp_de("guardia"), self.wp_de("teletrabajo"), self.wp_de("permiso"));
         let en = |wp: &str, a: &Apunte| !wp.is_empty() && a.wp_id == wp;
@@ -481,6 +513,91 @@ mod tests {
         let parcial = e(Some(&[ap(2.0, "Asuntos propios")]));
         assert_eq!(parcial["obj"], 7.0);
         assert_eq!(parcial["falta"], 5.0);
+    }
+
+    /// ProyectosTIC guarda minutos: un permiso de 1:20 deja el objetivo en
+    /// 5,17 h, que se envian como 5 h 10 min y vuelven como 5,1667.
+    #[test]
+    fn lo_registrado_a_centesimas() {
+        assert_eq!(horas_dia(&[ap(5.0 + 10.0 / 60.0, "soporte")]), 5.17);
+        assert_eq!(horas_dia(&[ap(6.0 + 5.0 / 60.0, "soporte")]), 6.08);
+        assert_eq!(horas_dia(&[]), 0.0);
+        let r = reglas(json!({"jornada_invierno": 6.5, "permisos": {"2026-11-09": [{"tipo": "conciliacion", "horas": "1:20"}]}}));
+        assert_eq!(r.objetivo_de(dia("2026-11-09")), 5.17);
+        let t = r.estado_dia(dia("2026-11-09"), Some(&[ap(5.0 + 10.0 / 60.0, "soporte")]), dia("2026-11-12"), &HashSet::new());
+        assert_eq!((t["estado"].as_str(), t["falta"].as_f64()), (Some("completo"), Some(0.0)));
+    }
+
+    /// Un dia entero de permiso imputado en verano (7 h oficiales, se fichan 5):
+    /// su objetivo es lo registrado, para que nadie lo cuente como 2 h de mas.
+    #[test]
+    fn dia_entero_de_permiso_imputado_en_verano() {
+        let r = reglas(json!({"jornada_invierno": 6.5, "jornada_verano": 5, "desayuno": 0.5,
+                              "permisos_tipos": [{"id": "ap", "nombre": "Asuntos", "actividad": "Asuntos propios"}]}));
+        let acts = r.actividades_de_permiso();
+        let julio = dia("2026-07-15");
+        assert_eq!(r.objetivo_dia(julio, Some(&[ap(7.0, "Asuntos propios")]), &acts), 7.0);
+        assert_eq!(r.objetivo_dia(julio, Some(&[ap(7.0, "Asuntos propios"), ap(1.0, "soporte")]), &acts), 8.0);
+        // un rato de permiso en verano: el objetivo de siempre (sin desayuno)
+        assert_eq!(r.objetivo_dia(julio, Some(&[ap(2.0, "Asuntos propios")]), &acts), 5.0);
+        // en invierno, lo de antes: 6,5 + desayuno
+        assert_eq!(r.objetivo_dia(dia("2026-11-11"), Some(&[ap(7.0, "Asuntos propios")]), &acts), 7.0);
+        let t = r.estado_dia(julio, Some(&[ap(7.0, "Asuntos propios")]), dia("2026-07-20"), &acts);
+        assert_eq!((t["estado"].as_str(), t["obj"].as_f64(), t["exceso"].as_f64()), (Some("permiso"), Some(7.0), Some(0.0)));
+    }
+
+    /// Los mismos bordes que test_fichacsirc (verano del 16/06 al 15/09).
+    #[test]
+    fn bordes_del_verano() {
+        let r = reglas(json!({"jornada_invierno": 7, "jornada_verano": 5}));
+        assert!(!r.es_verano(dia("2026-06-15")));
+        assert!(r.es_verano(dia("2026-06-16")));
+        assert!(r.es_verano(dia("2026-09-15")));
+        assert!(!r.es_verano(dia("2026-09-16")));
+        let sin = reglas(json!({"jornada_invierno": 7, "jornada_verano": 5, "tiene_verano": false}));
+        assert_eq!(sin.jornada_de(dia("2026-07-01")), 7.0);
+    }
+
+    /// Saldo continuo desde permisos_desde (test_saldo_continuo_no_se_reinicia_en_enero)
+    /// y sin los de un dia no laborable o de fin de semana.
+    #[test]
+    fn permisos_marcados_que_cuentan_para_el_saldo() {
+        let r = reglas(json!({"no_laborables": {"2026-12-07": "La Constitución (traslado)"}, "permisos": {
+            "2025-05-05": [{"tipo": "ap", "horas": 10}],
+            "2026-01-01": [{"tipo": "ap", "horas": 0.5}],
+            "2026-03-02": [{"tipo": "ap", "horas": 3}],
+            "2026-04-01": [{"tipo": "ap", "horas": 2}, {"tipo": "conciliacion", "horas": 1}],
+            "2026-12-07": [{"tipo": "ap", "horas": 3}],
+            "2026-12-12": [{"tipo": "ap", "horas": 2}],
+            "2027-01-12": [{"tipo": "ap", "horas": "4:00"}]}}));
+        let desde = dia("2026-01-01");
+        // el 1/1/2026 es jueves: cuenta (desde incluido); el 07/12 festivo y el 12/12 sabado, no
+        assert_eq!(r.permiso_usadas_local("ap", desde), 9.5);
+        assert_eq!(r.permiso_usadas_local("conciliacion", desde), 1.0);
+        assert_eq!(r.permiso_usadas_local("ap", dia("2026-03-02")), 9.0);
+        assert_eq!(r.permiso_usadas_local("ap", dia("2026-03-03")), 6.0);
+        assert_eq!(r.permisos_desde(dia("2026-05-01")), desde);
+    }
+
+    #[test]
+    fn concesiones_con_el_modelo_viejo_de_cupo() {
+        assert_eq!(concesiones_de(&json!({"cupo": "10:30", "fecha_limite": "2027-01-07"})),
+                   vec![Concesion { horas: 10.5, fecha_limite: "2027-01-07".into() }]);
+        assert!(concesiones_de(&json!({"cupo": 0})).is_empty());
+        assert_eq!(concesiones_de(&json!({"concesiones": [{"horas": 56}, {"horas": "0"}, {"horas": "14:00", "fecha_limite": "2027-03-31"}]})),
+                   vec![Concesion { horas: 56.0, fecha_limite: String::new() }, Concesion { horas: 14.0, fecha_limite: "2027-03-31".into() }]);
+        let r = reglas(json!({"permisos_tipos": [{"id": "sm", "nombre": "SM", "concesiones": [{"horas": 56}, {"horas": 14}]}]}));
+        assert_eq!(r.tipos[0].cupo(), 70.0);
+    }
+
+    #[test]
+    fn vacaciones_y_teletrabajo_de_la_semana() {
+        let r = reglas(json!({"no_laborables": {"2026-08-03": "vacaciones", "2026-08-04": "Vacaciones ", "2026-08-08": "vacaciones",
+                                                "2026-08-05": "festivo", "2025-12-30": "vacaciones"},
+                              "teletrabajo": ["2026-11-10", "2026-11-12", "2026-11-14"]}));
+        assert_eq!(r.vacaciones_usadas(2026), 2);   // el sabado y el festivo no cuentan
+        assert_eq!(r.vacaciones_usadas(2025), 1);
+        assert_eq!(r.teletrabajo_en_semana(dia("2026-11-09")), 2);
     }
 
     /// Paridad con la app de Python sobre datos de verdad (no va en el repo):

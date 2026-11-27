@@ -34,6 +34,9 @@ pub struct Inari {
     url: String,
     usuario: String,
     token: String,
+    /// uno para todas las llamadas: reutiliza la conexion (antes, uno nuevo
+    /// por llamada y un saludo TLS por cada dia de teletrabajo)
+    http: reqwest::Client,
 }
 
 fn texto(v: &Value) -> String {
@@ -51,7 +54,8 @@ fn entero(v: &Value) -> i64 {
 impl Inari {
     pub fn nuevo(url: &str, usuario: &str, token: &str) -> Inari {
         let url = if url.trim().is_empty() { URL_POR_DEFECTO.to_string() } else { url.trim().to_string() };
-        Inari { url, usuario: usuario.to_string(), token: token.to_string() }
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().unwrap_or_default();
+        Inari { url, usuario: usuario.to_string(), token: token.to_string(), http }
     }
 
     /// Con lo guardado en la config.
@@ -60,9 +64,8 @@ impl Inari {
     }
 
     async fn rpc(&self, metodo: &str, params: Value) -> Result<Value, String> {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
         let cuerpo = json!({"jsonrpc": "2.0", "id": 1, "method": metodo, "params": params});
-        let r = http.post(&self.url).basic_auth(&self.usuario, Some(&self.token)).json(&cuerpo).send().await
+        let r = self.http.post(&self.url).basic_auth(&self.usuario, Some(&self.token)).json(&cuerpo).send().await
             .map_err(|_| "No se pudo conectar con INARI. Comprueba la URL y tu red/VPN.".to_string())?;
         match r.status().as_u16() {
             200 => {}

@@ -1118,6 +1118,8 @@ async fn semana(e: &Estado, cfg: &Cfg, lunes_iso: &str) -> Result<Value, String>
 
 /// Teletrabajo con INARI: esos dias se ven (y cuentan) los slots de INARI,
 /// no lo de ProyectosTIC. Sin poder leerlos, el dia queda "sin conexion".
+/// Tras el primer fallo no se sigue preguntando (sin VPN cada dia esperaba
+/// sus 20 s): los que faltan quedan tambien "sin conexion".
 pub(crate) async fn inari_en_cache(e: &Estado, cfg: &Cfg, dias: &[NaiveDate]) {
     if !inari::configurado(cfg) {
         return;
@@ -1125,10 +1127,12 @@ pub(crate) async fn inari_en_cache(e: &Estado, cfg: &Cfg, dias: &[NaiveDate]) {
     let reglas = Reglas::desde(cfg);
     let cli = Inari::desde(cfg);
     let pid = inari::proyecto(cfg);
+    let mut caido = false;
     for d in dias {
         let iso = d.to_string();
         if reglas.es_teletrabajo(&iso) {
-            let r = cli.slots_dia(pid, &iso).await.ok();
+            let r = if caido { None } else { cli.slots_dia(pid, &iso).await.ok() };
+            caido = r.is_none();
             candado(&e.cache).insert(iso, r);
         }
     }

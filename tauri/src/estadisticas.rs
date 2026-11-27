@@ -5,7 +5,7 @@
 use crate::api::Estado;
 use crate::config::Cfg;
 use crate::openproject::{self, Cliente};
-use crate::reglas::{fmt_horas, Apunte, Reglas};
+use crate::reglas::{fmt_horas, horas_dia, Apunte, Reglas};
 use crate::resumen::MESES;
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
@@ -72,7 +72,7 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
     while d <= hasta {
         let iso = d.to_string();
         let ap = por_dia.get(&iso).cloned().unwrap_or_default();
-        let reg: f64 = ap.iter().map(|a| a.horas).sum();
+        let reg = horas_dia(&ap);
         reg_mes[d.month() as usize] += reg;
         // objetivo del periodo entero (tambien lo que queda por venir)
         if d.weekday().num_days_from_monday() < 5 && !(con_inari && reglas.es_teletrabajo(&iso)) {
@@ -109,7 +109,9 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
         }
         d += Duration::days(1);
     }
-    let total: f64 = aps.iter().map(|a| a.horas).sum();
+    // lo registrado, dia a dia a centesimas (como la tarjeta): con minutos
+    // sueltos la suma cruda quedaba un pelo por debajo y salia «Te faltan 0h»
+    let total: f64 = por_dia.values().map(|v| horas_dia(v)).sum();
     let pct = |h: f64| if total > 0.0 { redondo(100.0 * h / total) } else { 0 };
     let nombres: HashMap<String, String> = aps.iter()
         .map(|a| (if a.wp_id.is_empty() { a.wp_titulo.clone() } else { a.wp_id.clone() }, a.wp_titulo.clone())).collect();
@@ -203,6 +205,29 @@ mod tests {
             calcular(&Reglas::desde(&cfg), &del_periodo, p, hoy, hoy, crate::inari::configurado(&cfg))
         }).collect();
         std::fs::write(format!("{ruta}.estadisticas.json"), serde_json::to_string_pretty(&salida).unwrap()).unwrap();
+    }
+
+    /// Minutos sueltos (permiso de 1:20 -> 5,17 h, vuelven 5,1667) y un dia
+    /// entero de permiso imputado en verano: ni incompleto, ni exceso, ni
+    /// «Te faltan 0h»; la racha sigue.
+    #[test]
+    fn mes_con_minutos_y_permiso_imputado_en_verano() {
+        let reglas = Reglas::desde(&Cfg(json!({"jornada_invierno": 6.5, "jornada_verano": 5, "desayuno": 0.5,
+            "permisos": {"2026-07-01": [{"tipo": "conciliacion", "horas": "1:20"}]},
+            "permisos_tipos": [{"id": "ap", "nombre": "Asuntos", "actividad": "Asuntos propios"},
+                               {"id": "conciliacion", "nombre": "Conciliación"}]}).as_object().unwrap().clone()));
+        // semana del 29/06 al 03/07 de 2026 (verano: jornada 5)
+        let mut perm = ap("2026-07-02", "99", 7.0);
+        perm.actividad = "Asuntos propios".into();
+        let aps = vec![ap("2026-06-29", "10", 5.0), ap("2026-06-30", "10", 5.0),
+                       ap("2026-07-01", "10", 3.0 + 10.0 / 60.0), ap("2026-07-01", "20", 0.5), perm, ap("2026-07-03", "10", 5.0)];
+        let hoy = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+        let r = calcular(&reglas, &aps, "semana", hoy, hoy, false);
+        assert_eq!(r["detalles"]["incompletos"], 0, "{r}");
+        assert_eq!(r["detalles"]["racha"], 5);
+        assert_eq!(r["exceso"], "0h");
+        assert_eq!(r["como_va"]["al_dia"], true);
+        assert_eq!(r["como_va"]["estado"], "Al día ✔");
     }
 
     #[test]

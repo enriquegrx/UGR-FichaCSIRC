@@ -724,13 +724,25 @@
       return espera(vistaPermisos());
     },
     quitar_concesion: (id, i) => { permisos.find((x) => x.id === id).concesiones.splice(i, 1); return espera(vistaPermisos()); },
-    fijar_actividad_permiso: (id, act) => { permisos.find((x) => x.id === id).actividad = act; return espera(vistaPermisos()); },
+    fijar_actividad_permiso: (id, act) => {
+      const otro = act && permisos.find((x) => x.id !== id && (x.actividad || "").toLowerCase() === act.toLowerCase());
+      if (otro) return Promise.reject(new Error(`La actividad «${act}» ya va con «${otro.nombre}»: sus horas se `
+        + `descontarían de los dos permisos. Elige otra o quítasela antes a «${otro.nombre}».`));
+      permisos.find((x) => x.id === id).actividad = act; return espera(vistaPermisos());
+    },
     info_permiso_dia: (i) => espera({ dia: i, libre: "7:00", lleno: false, ya: "0:00", jornada: "6:30",
       dia_entero: "7:00", dia_completo: "7:00", distintas: true,
       tipos: permisos.map((p) => ({ id: p.id, nombre: p.nombre, disponible: "63:30", actividad: p.actividad,
         caducadas: 0, caduca: p.id === "sm" ? "2026-11-10" : "" })) }),
-    anadir_permiso: (i, t, h, conf) => espera(!conf && t === "sm"
-      ? { confirmar: "Te quedan 18:00 y vas a usar 20:00. ¿Continuar?" } : { ok: true, horas: h }),
+    anadir_permiso: (i, t, h, conf) => {
+      // como los motores: el dia antes que el saldo
+      const x = new Date(`${i}T12:00:00`);
+      if (x.getDay() === 0 || x.getDay() === 6 || marcas.nolab[i]) {
+        return espera({ error: "Ese día no es laborable: un permiso solo se pone en un día de trabajo." });
+      }
+      return espera(!conf && t === "sm"
+        ? { confirmar: "Te quedan 18:00 y vas a usar 20:00. ¿Continuar?" } : { ok: true, horas: h });
+    },
     propuesta_permisos_anio: () => espera({ anio: 2027, filas: permisos.map((p) => ({ id: p.id, nombre: p.nombre,
       horas: hhmm(p.concesiones[p.concesiones.length - 1].horas), fecha_limite: "2028-01-15", quedan: "40:00" })) }),
     anadir_permisos_anio: (filas) => espera({ n: filas.filter((f) => f.horas).length }),
