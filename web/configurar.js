@@ -85,13 +85,16 @@ function pConexion() {
 async function probar(msg) {
   msg.textContent = "Probando…";
   msg.className = "nota tenue";
-  const r = await llamar("cfg_probar", W.d.url, W.d.key);
+  // lo que se prueba es lo que habia al pulsar: si se corrige la URL o la
+  // clave mientras tanto, eso nuevo queda sin probar
+  const { url, key } = W.d;
+  const r = await llamar("cfg_probar", url, key);
   if (r.error) {
     msg.textContent = r.error;
     msg.className = "nota rojo";
     return false;
   }
-  W.probada = `${W.d.url}|${W.d.key}`;
+  W.probada = `${url}|${key}`;
   W.proyectos = null;                       // con otra cuenta, otros proyectos
   msg.textContent = `Conexión correcta. Hola, ${r.nombre}.`;
   msg.className = "nota verde";
@@ -103,8 +106,16 @@ async function vConexion() {
     await avisar("Faltan datos", "Escribe la URL y la API key.");
     return false;
   }
-  if (W.probada === `${W.d.url}|${W.d.key}`) return true;
-  if (await probar($("c-msg"))) return true;
+  // si se corrige la URL o la clave mientras se prueba, se prueba otra vez
+  // lo nuevo: no se avanza con unos datos que nadie ha probado
+  for (;;) {
+    const datos = `${W.d.url}|${W.d.key}`;
+    if (W.probada === datos) return true;
+    const bien = await probar($("c-msg"));
+    if (datos !== `${W.d.url}|${W.d.key}`) continue;
+    if (bien) return true;
+    break;
+  }
   return preguntar("Sin conexión", `${$("c-msg").textContent}\n\n¿Continuar de todas formas?`);
 }
 
@@ -168,10 +179,14 @@ function pTareas() {
   const pintarTareas = () => {
     tareas.replaceChildren(...W.tareas.map((t, i) => el("option", { value: String(i), text: `${t.id} - ${t.nombre}` })));
   };
+  let seq = 0;
   const cargarTareas = async () => {
     if (!proy.value) return;
     msg.textContent = "Cargando tareas…";
+    // si se cambia de proyecto antes de que llegue, la lista que vale es la del ultimo
+    const mio = ++seq;
     const r = await llamar("cfg_tareas", W.d.url, W.d.key, proy.value);
+    if (mio !== seq) return;
     if (r.error) { msg.textContent = r.error; W.tareas = []; pintarTareas(); return; }
     W.tareas = r.tareas;
     pintarTareas();
@@ -299,13 +314,26 @@ function mostrar() {
   $("b-finalizar").hidden = !ultimo;
 }
 
+// Una sola validacion a la vez: con doble clic (o doble Intro) en «Siguiente»
+// se validaba dos veces el mismo paso y se avanzaban dos, saltandose uno.
+let avanzando = false;
 async function siguiente() {
-  const v = PASOS[W.paso].validar;
-  if (v && !(await v())) return;
-  if (W.paso < PASOS.length - 1) { W.paso++; mostrar(); }
+  if (avanzando) return;
+  const paso = W.paso;
+  const v = PASOS[paso].validar;
+  avanzando = true;
+  $("b-siguiente").disabled = true;
+  try {
+    if (v && !(await v())) return;
+  } finally {
+    avanzando = false;
+    $("b-siguiente").disabled = false;
+  }
+  if (W.paso === paso && W.paso < PASOS.length - 1) { W.paso++; mostrar(); }
 }
 
 async function finalizar() {
+  if ($("b-finalizar").disabled) return;   // el Intro llega aqui sin pasar por el boton
   $("b-finalizar").disabled = true;
   try {
     const r = await llamar("cfg_guardar", W.d);
@@ -352,7 +380,7 @@ $("b-finalizar").onclick = finalizar;
 $("b-cancelar").onclick = cancelar;
 document.addEventListener("keydown", (e) => {
   if (!$("modal").hidden) return;
-  if (e.key === "Enter" && e.target.tagName === "INPUT") {
+  if (e.key === "Enter" && !e.repeat && e.target.tagName === "INPUT") {
     e.preventDefault();
     if (!$("b-siguiente").hidden) siguiente(); else finalizar();
   }

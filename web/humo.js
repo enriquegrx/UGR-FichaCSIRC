@@ -85,6 +85,10 @@
       ok(await hasta(() => document.querySelectorAll(".hab-fila").length >= 3), "sin tareas habituales");
       ok(await hasta(() => !document.getElementById("franja").hidden), "sin franja de resumen");
     });
+    await prueba("la demo de las pruebas va con fecha fija (un viernes), y hoy tiene su ficha", async () => {
+      ok(hoyIso() === "2026-11-13" && new Date().getDay() === 5, `hoy es ${hoyIso()}`);
+      ok(document.querySelector(".dia.hoy"), "ninguna ficha es la de hoy");
+    });
     await prueba("menú del día: orden y destacados", async () => {
       const b = menuDe(0);
       ok(b[0].textContent.includes("Copiar día anterior") && b[0].classList.contains("destacado"), "1.ª opción");
@@ -914,6 +918,68 @@
       ok(await hasta(() => $("estadisticas").hidden && dias().length === 5), "pulsado otra vez no vuelve a las fichas");
       ok(!$("b-pend").classList.contains("activo"), "el botón sigue resaltado fuera del panel");
     });
+    await prueba("por completar: «Otra tarea» sin elegir no va a la habitual, Cancelar no corta el envío y «No» al copiar deja las marcas", async () => {
+      $("b-pend").click();
+      const p = $("estadisticas");
+      ok(await hasta(() => p.querySelector(".pend-dia")), "no se ve la lista");
+      p.querySelector(".pend-ficha.anual").click();
+      const n0 = p.querySelectorAll(".pend-dia").length;
+      p.querySelector("input[data-iso]").click();
+      p.querySelector(".pend-barra .primario").click();
+      const completar = () => dlg().querySelector(".dlg-pie .primario");
+      ok(await hasta(() => dlg()?.querySelector(".pend-op-otra") && !completar().disabled), "no abre Completar con la habitual");
+      // «Otra tarea» marcada sin elegir ninguna: no se completa con la habitual de antes
+      dlg().querySelector("input[name=pend-tarea][value=otra]").click();
+      ok(completar().disabled && /elige la tarea/.test(dlg().querySelector(".pend-resumen").textContent),
+         `con «Otra tarea» sin elegir sigue la habitual: ${dlg().querySelector(".pend-resumen").textContent}`);
+      dlg().querySelector("input[name=pend-tarea]").click();
+      ok(!completar().disabled, "volver a la habitual no deja completar");
+      // Cancelar, la X o Esc mientras completa: no lo corta; se recarga y se informa
+      completar().click();
+      botonDlg("Cancelar");
+      pila[pila.length - 1]?.cerrar();
+      ok(await hasta(() => !dlg() && p.querySelectorAll(".pend-dia").length === n0 - 1),
+         "cancelar mientras completa deja el panel sin recargar");
+      ok(/Completados 1 día/.test($("estado").textContent), `no dice lo hecho: ${$("estado").textContent}`);
+      // Copiar un día: decir «No» en la pregunta no quita las marcas
+      p.querySelector("input[data-iso]").click();
+      p.querySelectorAll(".pend-barra button")[2].click();
+      ok(await hasta(() => dlg()?.querySelector("h3")?.textContent === "Copiar un día"), "no abre «Copiar un día»");
+      dlg().querySelector("input[type=date]").value = hoyIso();
+      botonDlg("Siguiente…");
+      ok(await hasta(() => !$("modal").hidden), "no pregunta antes de copiar");
+      $("modal-no").click();
+      ok(await hasta(() => !dlg() && $("modal").hidden), "no se cierra");
+      await espera(300);
+      const marcada = p.querySelector("input[data-iso]:checked");
+      ok(marcada, "decir «No» al copiar quita las marcas");
+      marcada.click();
+      ok(!p.querySelector("input[data-iso]:checked"), "no se desmarca");
+      // si la copia da error o la llamada falla, tampoco se quitan las marcas
+      const a = api(), ejecutar = a.ejecutar_copia;
+      try {
+        for (const [fallo, aviso] of [[() => Promise.resolve({ error: "Sin conexión" }), "No se pudo"],
+                                      [() => Promise.reject(new Error("caído")), "Algo ha fallado"]]) {
+          a.ejecutar_copia = fallo;
+          p.querySelector("input[data-iso]").click();
+          p.querySelectorAll(".pend-barra button")[2].click();
+          ok(await hasta(() => dlg()?.querySelector("h3")?.textContent === "Copiar un día"), "no abre «Copiar un día»");
+          dlg().querySelector("input[type=date]").value = hoyIso();
+          botonDlg("Siguiente…");
+          ok(await hasta(() => !$("modal").hidden && $("modal-titulo").textContent === "Copiar día"), "no pregunta antes de copiar");
+          $("modal-si").click();
+          ok(await hasta(() => !$("modal").hidden && $("modal-titulo").textContent === aviso), `no avisa «${aviso}»`);
+          $("modal-si").click();
+          ok(await hasta(() => !dlg() && $("modal").hidden), "no se cierra");
+          await espera(300);
+          const sigue = p.querySelector("input[data-iso]:checked");
+          ok(sigue, `con «${aviso}» al copiar se quitan las marcas`);
+          sigue.click();
+        }
+      } finally { a.ejecutar_copia = ejecutar; }
+      $("b-pend").click();
+      ok(await hasta(() => $("estadisticas").hidden), "no vuelve a las fichas");
+    });
     await prueba("por completar: marcar el día, te pasas, repartir y buscar", async () => {
       $("b-pend").click();
       const p = $("estadisticas");
@@ -959,6 +1025,19 @@
       caja.value = "certificado ssl";
       caja.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       ok(await hasta(() => dlg()?.querySelector(".busca-res")), "no encuentra el apunte");
+      // si la búsqueda falla: sin los resultados de antes debajo y con Reintentar
+      const ab = api(), buscarApi = ab.buscar_apuntes;
+      ab.buscar_apuntes = () => Promise.reject(new Error("caído"));
+      const reintentar = () => [...dlg().querySelectorAll("button.enlace")].find((b) => b.textContent === "Reintentar");
+      try {
+        caja.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        ok(await hasta(() => !$("modal").hidden && $("modal-titulo").textContent === "Algo ha fallado"), "no avisa del fallo");
+        $("modal-si").click();
+        ok(await hasta(() => reintentar()), "no deja reintentar la búsqueda");
+        ok(!dlg().querySelector(".busca-res"), "se quedan los resultados de la búsqueda anterior");
+      } finally { ab.buscar_apuntes = buscarApi; }
+      reintentar().click();
+      ok(await hasta(() => dlg()?.querySelector(".busca-res")), "Reintentar no vuelve a buscar");
       dlg().querySelector(".busca-res").click();
       ok(await hasta(() => !dlg() && document.querySelector(".dia.marcado")), "el resultado no lleva al día");
       $("b-hoy").click();
@@ -1546,6 +1625,65 @@
       ok(document.querySelector(".nt-aviso").textContent.includes("a quién está asignada") && asig().disabled, "deja reasignar donde ProyectosTIC no deja");
       cerrarTodo();
     });
+    await prueba("modificar tarea: elegir otra con cambios pregunta antes, y una descripción con \\r\\n no cuenta como cambio", async () => {
+      const a = api(), datos = a.tarea_datos;
+      a.tarea_datos = (id) => datos(id).then((r) => (Number(id) === 15004 && !r.error ? { ...r, descripcion: "Línea uno\r\nLínea dos" } : r));
+      try {
+        dlgModificarTarea({ tarea: { id: 15004, nombre: "Revisión de megafonía" } });
+        const guardar = () => document.querySelector(".dlg-pie button.primario");
+        ok(await hasta(() => document.querySelector(".mt-ficha")?.textContent.includes("#15004")), "no lee la tarea");
+        ok(guardar().disabled && document.querySelector(".mt-cambios").textContent.includes("Sin cambios"),
+           `la descripción con \\r\\n sale como cambiada: ${document.querySelector(".mt-cambios").textContent}`);
+        const tit = document.querySelector(".nt-titulo"), titulo0 = tit.value;
+        tit.value = "Otro título"; tit.dispatchEvent(new Event("input"));
+        const cual = document.querySelector('input[aria-label="Tarea que se modifica"]'), antes = cual.value;
+        cual.dispatchEvent(new Event("focus"));
+        cual.value = "15003"; cual.dispatchEvent(new Event("input"));
+        const caja = () => [...document.querySelectorAll(".buscador-tareas")].find((c) => !c.hidden);
+        const item = () => caja() && [...caja().querySelectorAll(".bt-item")].find((x) => x.querySelector(".bt-id")?.textContent === "15003");
+        ok(await hasta(() => item()), `no encuentra la 15003: ${caja()?.textContent}`);
+        item().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        ok(await hasta(() => !$("modal").hidden), "elegir otra tarea descarta los cambios sin preguntar");
+        $("modal-no").click();
+        await espera(300);
+        ok(tit.value === "Otro título" && document.querySelector(".mt-ficha").textContent.includes("#15004") && cual.value === antes,
+           `«Seguir aquí» no deja la tarea como estaba: ${cual.value}`);
+        tit.value = titulo0; tit.dispatchEvent(new Event("input"));
+      } finally { a.tarea_datos = datos; cerrarTodo(); }
+    });
+    await prueba("«Cuelga de»: si no se pueden leer las tareas del proyecto lo dice, y al volver a entrar se reintenta", async () => {
+      const a = api(), tdp = a.tareas_de_proyecto;
+      let falla = true;
+      a.tareas_de_proyecto = (pid) => (falla ? Promise.resolve({ error: "No tienes permiso para ver las tareas." }) : tdp(pid));
+      try {
+        dlgModificarTarea({ tarea: { id: 15004, nombre: "Revisión de megafonía" } });
+        ok(await hasta(() => document.querySelector(".mt-ficha")?.textContent.includes("#15004")), "no lee la tarea");
+        const padre = document.querySelector(".nt-padre input");
+        const caja = () => [...document.querySelectorAll(".buscador-tareas")].find((c) => !c.hidden);
+        await espera(200);
+        padre.dispatchEvent(new Event("focus"));
+        ok(await hasta(() => /No tienes permiso/.test(caja()?.textContent || "")), `dice que no hay tareas: ${caja()?.textContent}`);
+        padre.dispatchEvent(new Event("blur"));
+        await espera(300);
+        falla = false;
+        padre.dispatchEvent(new Event("focus"));
+        ok(await hasta(() => caja()?.textContent.includes("15003")), `no reintenta: ${caja()?.textContent}`);
+      } finally { a.tareas_de_proyecto = tdp; cerrarTodo(); }
+    });
+    await prueba("INARI: Guardar sin los desplegables cargados no borra lo que había", async () => {
+      const a = api(), config = a.inari_config, guardarApi = a.inari_guardar;
+      let mandado = null;
+      a.inari_config = () => Promise.resolve({ activo: true, url: "https://inari.example/jsonrpc.php", usuario: "u",
+                                               hay_token: true, proyecto: 7, columna: 8, carril: 9, categoria: 10 });
+      a.inari_guardar = (...args) => { mandado = args; return guardarApi(...args); };
+      try {
+        dlgInari();
+        ok(await hasta(() => dlg()?.querySelector("h3")?.textContent === "Integraciones · INARI"), "no abre");
+        botonDlg("Guardar");
+        ok(await hasta(() => mandado), "no guarda");
+        ok(JSON.stringify(mandado.slice(4)) === "[7,8,9,10]", `borra lo guardado: ${JSON.stringify(mandado)}`);
+      } finally { a.inari_config = config; a.inari_guardar = guardarApi; cerrarTodo(); }
+    });
     await prueba("duplicar tarea: el árbol entero, en otro proyecto y con otro nombre", async () => {
       dlgDuplicarTarea({ tarea: { id: 15001, nombre: "[2026_AUL] Servicio" } });
       const ir = () => document.querySelector(".dlg-pie button.primario");
@@ -1655,6 +1793,30 @@
         ok(uno === 1, `el apunte se envió ${uno} veces`);
       } finally {
         a.guardar_dia = guardarDia; a.editar = editar;
+        cerrarTodo();
+        await espera(300);
+      }
+    });
+    await prueba("editar día: reescribir la tarea mientras llegan sus actividades no quita el foco ni pone su comentario", async () => {
+      await aLaSemanaDeHoy();
+      const a = api(), actividades = a.actividades;
+      a.actividades = (...x) => new Promise((r) => setTimeout(() => r(actividades(...x)), 400));
+      try {
+        menuDe(0); pulsarMenu("Editar día");
+        ok(await hasta(() => dlg()), "no abre Editar día");
+        [...document.querySelectorAll(".dlg-pie button")].find((b) => b.textContent.includes("Añadir tarea")).click();
+        const inp = [...document.querySelectorAll(".ed-tarea-input")].pop();
+        inp.dispatchEvent(new Event("focus"));
+        inp.value = "Proxmox"; inp.dispatchEvent(new Event("input"));
+        intro(inp);
+        ok(await hasta(() => inp.value.startsWith("12065 - ")), `no elige la tarea: ${inp.value}`);
+        // se arrepiente y escribe otra antes de que lleguen las actividades
+        inp.focus();
+        inp.value = "otra"; inp.dispatchEvent(new Event("input"));
+        await espera(700);
+        ok(document.activeElement === inp, "la respuesta de la tarea abandonada quita el foco del buscador");
+      } finally {
+        a.actividades = actividades;
         cerrarTodo();
         await espera(300);
       }
@@ -2287,6 +2449,50 @@
         await espera(300);
       }
     });
+    await prueba("a medio cargar: Proyectos visibles no guarda sin la lista, Por completar espera los datos y el PIN no se envía dos veces", async () => {
+      const a = api();
+      // Proyectos visibles: Guardar antes de que lleguen los proyectos no los deja todos a la vista
+      const proyectosApi = a.proyectos, ocultosGuardar = a.proyectos_ocultos_guardar;
+      let guardados = null;
+      a.proyectos = (...x) => new Promise((r) => setTimeout(() => r(proyectosApi(...x)), 400));
+      a.proyectos_ocultos_guardar = (l) => { guardados = l; return ocultosGuardar(l); };
+      try {
+        dlgProyectosVisibles();
+        botonDlg("Guardar");
+        await espera(100);
+        ok(guardados === null && dlg(), `guarda sin la lista: ${JSON.stringify(guardados)}`);
+        ok(await hasta(() => dlg().querySelectorAll(".pv-lista input").length), "no llega la lista");
+      } finally { a.proyectos = proyectosApi; a.proyectos_ocultos_guardar = ocultosGuardar; cerrarTodo(); }
+      // Por completar: las pastillas antes de que llegue la lista no dan error
+      const n = lineas.length;
+      $("b-pend").click();
+      const p = $("estadisticas");
+      const pastillas = () => [...p.querySelectorAll(".pend-modo button")];
+      pastillas()[1].click();
+      pastillas()[0].click();
+      ok(await hasta(() => p.querySelector(".pend-dia")), "no se ve la lista");
+      ok(!lineas.slice(n).some((l) => l.startsWith("FALLO error") || l.startsWith("FALLO promesa")),
+         "pulsar una pastilla antes de que llegue la lista da error");
+      $("b-pend").click();
+      ok(await hasta(() => $("estadisticas").hidden), "no vuelve a las fichas");
+      // PIN: Intro dos veces mientras se guarda lo envía una sola vez
+      const pinFijar = a.pin_fijar, pinAntes = st.ini?.pin;
+      let veces = 0;
+      a.pin_fijar = () => { veces++; return new Promise((r) => setTimeout(() => r({ ok: true }), 300)); };
+      try {
+        dlgSugerirPin();
+        const [nuevo, repetido] = dlg().querySelectorAll("input[type=password]");
+        nuevo.value = repetido.value = "1234";
+        for (let i = 0; i < 2; i++) repetido.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        ok(await hasta(() => !dlg()), "no activa el PIN");
+        ok(veces === 1, `Intro dos veces envía el PIN ${veces} veces`);
+      } finally {
+        a.pin_fijar = pinFijar;
+        if (st.ini) st.ini.pin = pinAntes;
+        vigilarInactividad();
+        cerrarTodo();
+      }
+    });
     await prueba("sin errores de JS por el camino", async () => {
       ok(!lineas.some((l) => l.startsWith("FALLO error") || l.startsWith("FALLO promesa")), "hubo errores");
     });
@@ -2310,6 +2516,49 @@
         if (i === 0) ok(c.querySelector(".nota-local")?.textContent.includes("solo en este equipo"), "bienvenida sin aviso local");
         if (i >= 1 && i <= 4) ok(c.querySelector(".chip-local"), `paso ${i + 1} sin «Solo en este equipo»`);
       }
+    });
+    await prueba("asistente: doble «Siguiente» avanza un paso, lo probado es lo que se probó y vale la lista del último proyecto", async () => {
+      W.paso = 1; mostrar(); await espera(100);
+      const url = $("c-url"), key = $("c-key");
+      url.value = "https://op.example"; url.dispatchEvent(new Event("input"));
+      key.value = "clave"; key.dispatchEvent(new Event("input"));
+      $("b-siguiente").click(); $("b-siguiente").click();
+      ok(await hasta(() => W.paso !== 1), "no avanza");
+      await espera(400);
+      ok(W.paso === 2, `el doble clic salta al paso ${W.paso + 1}`);
+      // probar y, mientras, corregir la clave: lo corregido no queda como probado
+      W.paso = 1; mostrar(); await espera(100);
+      [...document.querySelectorAll("#contenido button")].find((b) => b.textContent === "Probar conexión").click();
+      $("c-key").value = "otra"; $("c-key").dispatchEvent(new Event("input"));
+      ok(await hasta(() => /correcta/.test($("c-msg").textContent)), "no prueba la conexión");
+      ok(W.probada !== `${W.d.url}|${W.d.key}`, "da por probada una clave que no se probó");
+      // lo mismo por «Siguiente»: corregir la clave mientras se valida la vuelve a probar
+      const ap = api(), probarApi = ap.cfg_probar, probadas = [];
+      ap.cfg_probar = (u, k) => { probadas.push(k);
+        return new Promise((r) => setTimeout(() => r({ nombre: "Persona de Prueba" }), 200)); };
+      try {
+        W.paso = 1; mostrar(); await espera(100);
+        $("c-key").value = "tercera"; $("c-key").dispatchEvent(new Event("input"));
+        $("b-siguiente").click();
+        await espera(50);
+        $("c-key").value = "cuarta"; $("c-key").dispatchEvent(new Event("input"));
+        ok(await hasta(() => W.paso !== 1), "Siguiente no avanza");
+        ok(probadas.includes("cuarta"), `avanza sin probar la clave corregida (probadas: ${probadas.join(", ")})`);
+        ok(W.probada === `${W.d.url}|cuarta`, "lo probado no es lo que hay");
+      } finally { ap.cfg_probar = probarApi; }
+      // paso Tareas: si se cambia de proyecto antes de que llegue la lista, vale la del último
+      const a = api(), tareasApi = a.cfg_tareas;
+      a.cfg_tareas = (u, k, pid) => (String(pid) === "1"
+        ? new Promise((r) => setTimeout(() => r({ tareas: [{ id: 1, nombre: "De Sistemas" }] }), 400)) : tareasApi(u, k, pid));
+      try {
+        W.paso = 3; mostrar();
+        const proy = document.querySelector("#contenido select");
+        ok(await hasta(() => proy.options.length > 2), "no carga los proyectos");
+        proy.value = "1"; proy.dispatchEvent(new Event("change"));
+        proy.value = "2"; proy.dispatchEvent(new Event("change"));
+        await espera(700);
+        ok(!W.tareas.some((t) => t.nombre === "De Sistemas"), "se queda la lista del primer proyecto");
+      } finally { a.cfg_tareas = tareasApi; }
     });
     apuntar("HUMO-FIN");
   }
