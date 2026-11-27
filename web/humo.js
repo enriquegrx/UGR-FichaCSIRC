@@ -733,6 +733,15 @@
       ok(await hasta(() => !a.hidden), "no avisa del cierre de mes");
       ok(a.querySelector(".dias-mes button"), "sin enlaces a los días");
       ok([...a.querySelectorAll("button")].some((b) => b.textContent === "Completar ahora"), "sin «Completar ahora»");
+      // tras un cambio de datos (fichar, borrar, deshacer), el aviso a la vista se vuelve a pedir
+      const api_ = api(), mes = api_.mes_pendiente;
+      let pedidos = 0;
+      api_.mes_pendiente = (...x) => { pedidos++; return mes(...x); };
+      try {
+        await espera(500);                     // que no llegue ahora una carga pedida antes (la dejaria sin efecto)
+        await cargarSemana();
+        ok(await hasta(() => pedidos >= 1, 4000), "tras recargar los datos el aviso de cierre de mes no se pone al día");
+      } finally { api_.mes_pendiente = mes; }
       a.querySelector(".cerrar-aviso").click();
       ok(a.hidden, "la X no lo cierra");
       await avisarCierreMes();
@@ -817,6 +826,18 @@
       document.querySelector('[data-panel="form"] h2').click();
       ok(!document.querySelector('[data-panel="form"]').classList.contains("minimizado"), "el título no la abre");
     });
+    await prueba("dos preguntas a la vez: la segunda espera su turno y las dos se contestan", async () => {
+      const r = [];
+      const p1 = avisar("Primera", "uno").then((v) => r.push(["1", v]));
+      const p2 = preguntar("Segunda", "dos").then((v) => r.push(["2", v]));
+      ok(await hasta(() => !$("modal").hidden) && $("modal-titulo").textContent === "Primera", "la segunda pisa a la primera");
+      $("modal-si").click();
+      ok(await hasta(() => r.length === 1 && $("modal-titulo").textContent === "Segunda" && !$("modal").hidden),
+         "tras contestar la primera no sale la segunda");
+      $("modal-no").click();
+      await Promise.all([p1, p2]);
+      ok(JSON.stringify(r) === JSON.stringify([["1", true], ["2", false]]) && $("modal").hidden, `respuestas: ${JSON.stringify(r)}`);
+    });
     await prueba("tamaño de letra y tema", async () => {
       teclado("+", { ctrlKey: true });
       ok(document.documentElement.style.zoom === "1.1", "Ctrl+ no amplía");
@@ -881,6 +902,20 @@
       ok(!/Cargando semana/.test($("estado").textContent), "F5 en Estadísticas carga la semana");
       teclado("1", { altKey: true });
       ok([...st.marcados].join() === marcadosEstad, "Alt+1 marca un día en Estadísticas");
+      // ni Supr borra apuntes seleccionados que no se ven, ni Ctrl+V pega en dias ocultos
+      const selEstad = st.seleccion, portaEstad = st.portapapeles;
+      try {
+        st.seleccion = new Set([`${st.lunes}|1`]);
+        st.portapapeles = { iso: "2000-01-01", texto: "Lunes 1/1", apuntes: [] };
+        teclado("Delete");
+        teclado("v", { ctrlKey: true });
+        await espera(200);
+        ok($("modal").hidden && !dlg(), "Supr o Ctrl+V actúan en Estadísticas sobre lo que no se ve");
+      } finally {
+        st.seleccion = selEstad; st.portapapeles = portaEstad;
+        if (!$("modal").hidden) $("modal-no").click();
+        cerrarTodo();
+      }
       // un dia por completar: a su semana, con el dia marcado
       $("estadisticas").querySelector(".chip-dia").click();
       ok(await hasta(() => $("estadisticas").hidden && document.querySelector(".dia.marcado")), "el día por completar no lleva al día");
@@ -1817,6 +1852,21 @@
         ok(await hasta(() => st.dias[0]?.iso === sumarDias(lunesReal, 14)), "no pinta la semana de «Fichar hoy»");
         await espera(300);
         ok(n.semana === antes.semana + 1, `«Fichar hoy» cargó la semana ${n.semana - antes.semana} veces`);
+        // con un dialogo abierto no se recarga por debajo, pero queda pendiente:
+        // al cerrarlo se recarga (antes, la vista se quedaba con el «hoy» de ayer)
+        const antes2 = { ...n };
+        dlgAtajos();
+        ok(await hasta(() => dlg()), "no abre el diálogo");
+        window.hoyIso = () => sumarDias(real(), 15);
+        window.dispatchEvent(new Event("focus"));
+        await espera(300);
+        ok(n.semana === antes2.semana && st.hoyDia === sumarDias(real(), 15), "con un diálogo abierto recarga por debajo (o no ve el día nuevo)");
+        cerrarTodo();
+        ok(await hasta(() => n.semana === antes2.semana + 1), "al cerrar el diálogo no se hace la recarga que quedó pendiente");
+        await espera(300);
+        window.dispatchEvent(new Event("focus"));
+        await espera(300);
+        ok(n.semana === antes2.semana + 1, "la recarga pendiente se repite");
       } finally {
         window.hoyIso = real;
         a.semana = semana; a.semana_anterior_pendiente = sem; a.mes_pendiente = mes; a.por_completar = pend;

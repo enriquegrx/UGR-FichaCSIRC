@@ -686,7 +686,19 @@ async function cargarSemana({ marcarHoy = false, marcar = null } = {}) {
   pintarVista(datos, marcarHoy, marcar);
   // Navegar (marcarHoy/marcar) no cambia los datos; recargar tras añadir,
   // borrar, editar, copiar o F5 si: entonces se rehace la franja.
-  if (!marcarHoy && !marcar) { refrescarFranja(); refrescarPendientes(); }
+  if (!marcarHoy && !marcar) { refrescarFranja(); refrescarPendientes(); refrescarAvisos(); }
+}
+
+// Tras fichar, borrar o deshacer, los avisos de semana pasada y de cierre de
+// mes que esten a la vista se ponen al dia (un dia completado sale de ellos).
+// Solo los que se ven: uno que se ha quitado no vuelve. Con su respiro.
+let avisosT = null;
+function refrescarAvisos(retraso = 1500) {
+  clearTimeout(avisosT);
+  avisosT = setTimeout(() => {
+    if (!$("aviso-semana").hidden) avisarSemanaAnterior();
+    if (!$("aviso-mes").hidden) avisarCierreMes();
+  }, retraso);
 }
 
 // Repinta sin red tras una marca local (festivo, guardia, permiso...).
