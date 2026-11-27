@@ -1079,6 +1079,26 @@ class TestPendientes(unittest.TestCase):
         self.assertEqual([(d.isoformat(), reg) for d, reg, _o in pend],
                          [("2026-07-07", 2.0), ("2026-07-08", 0)])
 
+    def test_dias_pendientes_como_la_4x(self):
+        # jueves 19/11/2026: lun completo, mar de teletrabajo sin nada aqui,
+        # mie con un permiso imputado (suma el desayuno), jue sin nada
+        ref = dt.date(2026, 11, 19)
+        reg = {"2026-11-16": [{"horas": 6.5, "actividad": "Soporte"}],
+               "2026-11-18": [{"horas": 6.5, "actividad": "Permiso"}]}
+        def pend(con_inari):
+            with mock.patch.object(core, "entradas_dia", lambda f: reg.get(f, [])), \
+                 mock.patch.object(core, "objetivo_de", lambda d: 6.5), \
+                 mock.patch.object(core, "es_verano", lambda d: False), \
+                 mock.patch.object(core, "desayuno", lambda: 0.5), \
+                 mock.patch.object(core, "permisos_tipos", lambda: [{"id": "ap"}]), \
+                 mock.patch.object(core, "actividad_de_permiso", lambda t: "Permiso"), \
+                 mock.patch.object(core, "TELETRABAJO", {"2026-11-17"}), \
+                 mock.patch.object(core, "_inari_configurado", lambda: con_inari):
+                return [(d.isoformat(), r, o) for d, r, o in core.dias_pendientes_semana(referencia=ref)]
+        self.assertEqual(pend(True), [("2026-11-18", 6.5, 7.0), ("2026-11-19", 0, 6.5)])
+        # sin INARI el teletrabajo se ficha aqui
+        self.assertEqual([d for d, _r, _o in pend(False)], ["2026-11-17", "2026-11-18", "2026-11-19"])
+
     def test_dias_pendientes_sin_conexion(self):
         def boom(_f):
             raise RuntimeError("sin red")

@@ -29,6 +29,19 @@ mod resumen;
 mod sistema;
 mod tarea;
 
+fn titulo_principal() -> String {
+    format!("FichaCSIRC {}{}", api::VERSION, modo::sufijo())
+}
+
+/// Al abrir la ventana principal (en un hilo aparte, que llama a schtasks y reg).
+fn reparar_al_abrir() {
+    // el aviso diario sigue a su hora aunque el ejecutable haya cambiado de
+    // sitio (al actualizar): se reprograma solo, a la misma hora
+    sistema::reparar_recordatorio();
+    // y "Iniciar con Windows", si una actualizacion le ha quitado el valor Run
+    sistema::reparar_inicio();
+}
+
 fn main() {
     // config.json sin URL/API key (o roto) y una copia buena: se recupera sola
     // ANTES de nada (como la 3.2.2), y se avisa al abrir.
@@ -105,6 +118,7 @@ fn main() {
                     .inner_size(660.0, sistema::alto_aviso(dias_aviso) + if prueba_aviso { sistema::ALTO_FRANJA_PRUEBA } else { 0.0 })
                     .resizable(false)
                     .always_on_top(true)
+                    .on_navigation(sistema::navegacion_propia)
                     .build()?;
                 // se cierra solo: si nadie lo atiende, el proceso no se queda vivo
                 let h = app.handle().clone();
@@ -121,13 +135,31 @@ fn main() {
             let (pagina, titulo, ancho, alto) = if asistente {
                 ("configurar.html", format!("FichaCSIRC · configuración{}", modo::sufijo()), 900.0, 760.0)
             } else {
-                ("index.html", format!("FichaCSIRC {}{}", api::VERSION, modo::sufijo()), 1280.0, 860.0)
+                ("index.html", titulo_principal(), 1280.0, 860.0)
             };
-            tauri::WebviewWindowBuilder::new(app, "principal", tauri::WebviewUrl::App(pagina.into()))
+            let mut ventana = tauri::WebviewWindowBuilder::new(app, "principal", tauri::WebviewUrl::App(pagina.into()));
+            if asistente {
+                // al terminar el asistente la MISMA ventana pasa a index.html:
+                // que sea entonces la de siempre (titulo, maximizada) y que el
+                // aviso y el inicio con Windows se pongan al dia, como al abrir
+                let hecho = std::sync::atomic::AtomicBool::new(false);
+                ventana = ventana.on_page_load(move |w, p| {
+                    use tauri::webview::PageLoadEvent;
+                    if p.event() == PageLoadEvent::Finished && p.url().path().ends_with("/index.html")
+                        && !hecho.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let _ = w.set_title(&titulo_principal());
+                        let _ = w.maximize();
+                        std::thread::spawn(reparar_al_abrir);
+                    }
+                });
+            }
+            ventana
                 // Tauri captura por defecto el arrastrar y soltar (para recibir
                 // archivos del Explorador) y eso anula el del HTML: sin esto no
                 // se pueden arrastrar tareas de una ficha a otra
                 .disable_drag_drop_handler()
+                // ...pero entonces soltar un archivo la haria navegar a el
+                .on_navigation(sistema::navegacion_propia)
                 .title(titulo)
                 .inner_size(ancho, alto)
                 .min_inner_size(820.0, 600.0)
@@ -147,12 +179,8 @@ fn main() {
             if bandeja {
                 sistema::poner_bandeja(app.handle())?;
             }
-            // el aviso diario sigue a su hora aunque el ejecutable haya cambiado
-            // de sitio (al actualizar): se reprograma solo, a la misma hora
             if !asistente {
-                std::thread::spawn(|| {
-                    sistema::reparar_recordatorio();
-                });
+                std::thread::spawn(reparar_al_abrir);
             }
             // los informes de Estadisticas de hace mas de una semana, fuera de
             // la carpeta temporal

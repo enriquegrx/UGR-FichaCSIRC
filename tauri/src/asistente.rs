@@ -62,16 +62,42 @@ fn motivo(e: &ErrorOp) -> String {
     }
 }
 
-/// La API key escrita, o la guardada si el campo se dejo vacio.
-fn clave(cfg: &Cfg, escrita: &Value) -> String {
-    let k = texto(escrita).trim().to_string();
-    if k.is_empty() { cfg.texto("api_key") } else { k }
+fn url_limpia(url: &Value) -> String {
+    texto(url).trim().trim_end_matches('/').to_string()
 }
 
+/// La API key escrita, o la guardada si el campo se dejo vacio. La guardada
+/// solo vale para SU servidor: con otra URL no se manda a ningun sitio.
+fn clave(cfg: &Cfg, url: &str, escrita: &Value) -> String {
+    let k = texto(escrita).trim().to_string();
+    let mismo_servidor = cfg.texto("base_url").trim().trim_end_matches('/').eq_ignore_ascii_case(url);
+    if k.is_empty() && mismo_servidor { cfg.texto("api_key") } else { k }
+}
+
+/// La API key viaja en cada peticion: solo por https (http, solo en este equipo).
+fn url_segura(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.starts_with("https://") || ["http://localhost", "http://127.0.0.1"].iter()
+        .any(|p| u.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with(['/', ':'])))
+}
+
+const URL_NO_SEGURA: &str = "La URL tiene que empezar por https:// (la API key no puede viajar sin cifrar).";
+
 fn cliente(cfg: &Cfg, url: &Value, key: &Value) -> Result<Cliente, String> {
+    let url = url_limpia(url);
+    if url.is_empty() {
+        return Err("Escribe la URL y la API key.".into());
+    }
+    if !url_segura(&url) {
+        return Err(URL_NO_SEGURA.into());
+    }
+    let key = clave(cfg, &url, key);
+    if key.is_empty() && !cfg.texto("api_key").is_empty() {
+        return Err("Has cambiado la URL: escribe también la API key de ese servidor.".into());
+    }
     let mut m = Map::new();
-    m.insert("base_url".into(), json!(texto(url).trim().trim_end_matches('/')));
-    m.insert("api_key".into(), json!(clave(cfg, key)));
+    m.insert("base_url".into(), json!(url));
+    m.insert("api_key".into(), json!(key));
     Cliente::desde(&Cfg(m)).map_err(|_| "Escribe la URL y la API key.".to_string())
 }
 
@@ -184,10 +210,16 @@ pub fn cfg_guardar(e: &Estado, cfg: &Cfg, d: &Value) -> Value {
         }
         pin_nuevo = Some(crate::ayuda::pin_nuevo(&p));
     }
-    let url = texto(&d["url"]).trim().trim_end_matches('/').to_string();
-    let key = clave(cfg, &d["key"]);
+    let url = url_limpia(&d["url"]);
+    let key = clave(cfg, &url, &d["key"]);
+    if !url.is_empty() && key.is_empty() && !cfg.texto("api_key").is_empty() {
+        return json!({"error": "Has cambiado la URL: escribe también la API key de ese servidor."});
+    }
     if url.is_empty() || key.is_empty() {
         return json!({"error": "Faltan la URL o la API key."});
+    }
+    if !url_segura(&url) {
+        return json!({"error": URL_NO_SEGURA});
     }
     let val = cfg_validar_jornada(d);
     if val.get("error").is_some() {
@@ -221,13 +253,11 @@ pub fn cfg_guardar(e: &Estado, cfg: &Cfg, d: &Value) -> Value {
         // recien configurada: sus novedades no son "nuevas" para nadie
         c.entry("ultima_version_abierta").or_insert(json!(VERSION));
     };
-    // sobre la config que haya; si estuviera rota, se sustituye por una completa
-    let r = config::modificar(&cambiar).or_else(|_| {
-        let mut nueva = Map::new();
-        cambiar(&mut nueva);
-        config::guardar_entera(&nueva)
-    });
-    if let Err(x) = r {
+    // sobre la config que haya; si estuviera ROTA (no JSON), se sustituye por
+    // una completa. Si solo no se pudo leer o escribir (bloqueada por el
+    // antivirus...), error y nada escrito: sustituirla perderia festivos,
+    // permisos, plantillas y el PIN.
+    if let Err(x) = config::modificar_o_sustituir(cambiar) {
         return json!({"error": x});
     }
     *candado(&e.de_cero) = false;
@@ -269,6 +299,20 @@ mod tests {
         assert!(cfg_validar_jornada(&json!({"jornada": "7", "desayuno_si": true, "desayuno": "7"}))["error"].is_string());
         assert!(cfg_validar_jornada(&json!({"jornada": "7", "verano_si": true, "verano": "5", "verano_inicio": "32/06", "verano_fin": "15/09"}))["error"]
             .as_str().unwrap().contains("inicio"));
+    }
+
+    #[test]
+    fn la_api_key_guardada_solo_va_a_su_servidor_y_por_https() {
+        let cfg = Cfg(json!({"base_url": "https://proyectostic.ugr.es", "api_key": "GUARDADA"}).as_object().unwrap().clone());
+        assert_eq!(clave(&cfg, "https://proyectostic.ugr.es", &json!("")), "GUARDADA");
+        assert_eq!(clave(&cfg, "https://ProyectosTIC.ugr.es", &json!(" ")), "GUARDADA");
+        assert_eq!(clave(&cfg, "https://otro.example", &json!("")), "");
+        assert_eq!(clave(&cfg, "https://otro.example", &json!("NUEVA")), "NUEVA");
+        assert!(cliente(&cfg, &json!("https://proyectostic.ugr.es/"), &json!("")).is_ok());
+        assert!(cliente(&cfg, &json!("https://proyectostic.ugr.ex"), &json!("")).err().unwrap().contains("cambiado la URL"));
+        assert!(cliente(&cfg, &json!("http://proyectostic.ugr.es"), &json!("")).err().unwrap().contains("https://"));
+        assert!(url_segura("https://x") && url_segura("http://localhost:8080") && url_segura("http://127.0.0.1/op"));
+        assert!(!url_segura("http://localhost.ejemplo.com") && !url_segura("ftp://x") && !url_segura("proyectostic.ugr.es"));
     }
 
     #[test]

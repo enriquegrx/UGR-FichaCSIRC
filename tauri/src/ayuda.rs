@@ -154,13 +154,31 @@ pub fn abrir_informe(app: &AppHandle, html: &str, nombre: &str) -> Value {
         return json!({"error": "No se pudo preparar el informe."});
     }
     let ruta = std::env::temp_dir().join(format!("FichaCSIRC-{}.html", nombre_informe(nombre)));
-    if let Err(x) = std::fs::write(&ruta, html) {
+    if let Err(x) = escribir_informe(&ruta, html) {
         return json!({"error": format!("No se pudo abrir el informe: {x}")});
     }
     match app.opener().open_path(ruta.display().to_string(), None::<&str>) {
         Ok(()) => json!({"ok": true, "ruta": ruta.display().to_string()}),
         Err(x) => json!({"error": format!("No se pudo abrir el informe: {x}")}),
     }
+}
+
+/// En Linux y macOS la carpeta temporal es de todos (/tmp): el informe, que
+/// lleva tus tareas y tus horas, se crea nuevo y solo para su dueño (0600);
+/// si ya hay uno con ese nombre que no es tuyo, no se usa.
+#[cfg(unix)]
+fn escribir_informe(ruta: &std::path::Path, html: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(ruta);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(ruta)?;
+    f.write_all(html.as_bytes())
+}
+
+/// En Windows la carpeta temporal ya es solo del usuario.
+#[cfg(not(unix))]
+fn escribir_informe(ruta: &std::path::Path, html: &str) -> std::io::Result<()> {
+    std::fs::write(ruta, html)
 }
 
 pub const DIAS_INFORME: u64 = 7;

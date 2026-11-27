@@ -69,6 +69,22 @@ class TestCuandoSeCopia(Base):
         copias.quizas_copiar(self.ruta, {**BASE, "favoritos": []}, t)
         self.assertEqual(len(self.nombres()), 2)
 
+    def test_las_del_mismo_segundo_en_su_orden_como_la_4x(self):
+        t = dt.datetime(2026, 11, 11, 10, 0, 0)
+        for i in range(12):
+            copias.quizas_copiar(self.ruta, {**BASE, "n": i}, t)
+        # la mas nueva primero: -11, -10, ... -1 y la sin numero la ultima
+        ids = [c["id"] for c in copias.listar(self.ruta)]
+        self.assertEqual(ids[:3], ["config-20261111-100000-11.json", "config-20261111-100000-10.json",
+                                   "config-20261111-100000-9.json"])
+        self.assertEqual(copias.leer(self.ruta, ids[0])["n"], 11)
+        # tras purgar (se fue la sin numero), la siguiente no reutiliza el hueco
+        self.assertNotIn("config-20261111-100000.json", ids)
+        nueva = copias.quizas_copiar(self.ruta, {**BASE, "n": 12}, t)
+        self.assertEqual(nueva, "config-20261111-100000-12.json")
+        self.assertEqual(copias.listar(self.ruta)[0]["id"], nueva)
+        self.assertEqual(copias.ultima_completa(self.ruta)[1]["n"], 12)
+
     def test_listar_y_leer(self):
         copias.quizas_copiar(self.ruta, BASE, dt.datetime(2026, 11, 11, 10, 0, 0))
         lista = copias.listar(self.ruta)

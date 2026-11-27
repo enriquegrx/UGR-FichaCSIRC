@@ -1627,6 +1627,32 @@ class TestAsistente(unittest.TestCase):
             self.assertEqual(self.api.cfg_probar("https://op.test/", ""), {"nombre": "Ana"})
         m_get.assert_called_once_with("https://op.test", "guardada", "/api/v3/users/me")
 
+    def test_la_key_guardada_solo_va_a_su_servidor_y_por_https(self):
+        """Como la 4.x: con otra URL la key guardada no se manda, y nunca por http."""
+        with mock.patch.object(web.ccore, "_api_get", return_value={"name": "Ana"}) as m_get, \
+             mock.patch.object(web.ccore, "_api_get_todos", return_value=[]) as m_todos:
+            self.assertIn("cambiado la URL", self.api.cfg_probar("https://malo.example", "")["error"])
+            self.assertIn("cambiado la URL", self.api.cfg_proyectos("https://malo.example", "")["error"])
+            self.assertIn("cambiado la URL", self.api.cfg_tareas("https://malo.example", "", 3)["error"])
+            self.assertIn("https://", self.api.cfg_probar("http://op.test", "")["error"])
+            self.assertIn("https://", self.api.cfg_probar("http://op.test", "OTRA")["error"])
+            self.assertIn("https://", self.api.cfg_tareas("http://localhost.malo.example", "OTRA", 3)["error"])
+            m_get.assert_not_called()
+            m_todos.assert_not_called()
+            # la key escrita, a la URL escrita; mayusculas y barra final dan igual
+            self.assertEqual(self.api.cfg_probar("https://malo.example", "OTRA"), {"nombre": "Ana"})
+            m_get.assert_called_with("https://malo.example", "OTRA", "/api/v3/users/me")
+            self.api.cfg_proyectos("HTTPS://OP.TEST/", "")
+            m_todos.assert_called_with("HTTPS://OP.TEST", "guardada", "/api/v3/projects")
+            self.api.cfg_tareas("http://localhost:8080", "LOCAL", 3)
+            m_todos.assert_called_with("http://localhost:8080", "LOCAL", "/api/v3/projects/3/work_packages")
+        with open(self.ruta, encoding="utf-8") as f:
+            antes = f.read()
+        self.assertIn("cambiado la URL", self.api.cfg_guardar(self._datos(url="https://malo.example"))["error"])
+        self.assertIn("https://", self.api.cfg_guardar(self._datos(url="http://op.test", key="K"))["error"])
+        with open(self.ruta, encoding="utf-8") as f:
+            self.assertEqual(f.read(), antes)
+
     def test_motivos_de_conexion(self):
         self.assertIn("401", web._motivo_conexion(RuntimeError("401 Client Error")))
         self.assertIn("red", web._motivo_conexion(RuntimeError("Max retries exceeded")))
