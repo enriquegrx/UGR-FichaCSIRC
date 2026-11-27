@@ -26,16 +26,22 @@ on:
     tags:
       - "v*"
 
+# Solo lectura por defecto: escribir (crear la release y subir los ficheros) lo
+# necesita solo el job publicar, que lo pide el.
 permissions:
-  contents: write
+  contents: read
 
 # Una release a la vez. GitHub solo da unos pocos runners de macOS a la cuenta,
 # asi que si se etiquetan varias versiones seguidas y un job de macOS se cuelga,
 # ocupa su sitio hasta el corte duro de las 6 horas y las releases siguientes se
 # quedan en "queued" sin arrancar nunca (paso de verdad: 6 runs abiertos, 4 jobs
 # de Intel colgados y las apps de macOS de 2.9.0 y 2.9.1 sin publicarse).
-# Con esto los runs se ponen en fila en vez de pelearse por los runners, y
-# cancel-in-progress a false para no dejar una release a medias.
+# Con esto no se pelean por los runners, y cancel-in-progress a false para no
+# dejar a medias la release en curso. OJO: no es una fila de verdad. GitHub
+# guarda UNA en curso y UNA pendiente por grupo; si se sube una tercera etiqueta
+# mientras tanto, la pendiente se CANCELA y esa version no se publica (sale como
+# cancelada, sin ningun job fallido). No etiquetar otra con una release en curso
+# y otra esperando; si pasa, volver a lanzar la cancelada desde Actions.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -104,8 +110,11 @@ jobs:
             os: ubuntu-22.04
             paquetes: deb,appimage
     runs-on: ${{ matrix.os }}
-    # el Mac Intel de GitHub tarda mucho en compilar Rust la primera vez; si
-    # algo se cuelga, que muera solo
+    # el unico job que escribe en el repositorio: crea la release y sube sus ficheros
+    permissions:
+      contents: write
+    # el Mac Intel de GitHub tarda mucho en compilar Rust (en una etiqueta siempre
+    # en frio: ver la cache); si algo se cuelga, que muera solo
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -118,16 +127,24 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Una etiqueta solo puede leer caches de su propia ref o de la rama por
+      # defecto (main, donde no hay Rust): nunca ve las de las ramas rust/** ni
+      # las de otras etiquetas. Restaura si hay algo, pero no guarda: lo guardado
+      # no lo leeria nadie y ocuparia la cuota de cache que si usa rust.yml.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri
+          save-if: false
 
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
 
+      # Limites por paso (dentro de los 90 min del job) para saber en el log cual
+      # se ha colgado: aqui compila en debug todas las dependencias desde cero.
       - name: Tests de Rust
         working-directory: tauri
+        timeout-minutes: 50
         run: cargo test
 
       # PRODUCCION: sin tauri.pruebas.json (el producto es "FichaCSIRC", y el
@@ -136,6 +153,7 @@ jobs:
       # Las dos cosas van siempre juntas.
       - name: Compilar e instalador (produccion)
         working-directory: tauri
+        timeout-minutes: 75
         run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.paquetes }} --features produccion
 
       # Con los nombres que busca el actualizador en cada release.

@@ -49,19 +49,26 @@ class TestCuandoSeCopia(Base):
     def test_se_guardan_10_ultimas_y_una_por_dia_de_la_semana(self):
         ahora = dt.datetime(2026, 11, 11, 18, 0, 0)
         # 3 por dia durante 9 dias (27 copias distintas)
+        creadas = []
         for dias in range(8, -1, -1):
             for h in (9, 12, 15):
                 t = ahora - dt.timedelta(days=dias) - dt.timedelta(hours=18 - h)
                 copias.quizas_copiar(self.ruta, {**BASE, "n": f"{dias}-{h}"}, t)
+                creadas.append(t)
+        self.assertEqual(len(creadas), 27)
         quedan = self.nombres()
-        recientes = sorted(quedan, reverse=True)[:10]
-        self.assertTrue(set(recientes) <= set(quedan))
+        # las 10 mas recientes, por la hora con que se crearon (no sacadas de quedan)
+        recientes = {f"config-{t:%Y%m%d-%H%M%S}.json" for t in sorted(creadas, reverse=True)[:10]}
+        self.assertEqual(len(recientes), 10)
+        self.assertLessEqual(recientes, set(quedan))
         dias_con_copia = {n[7:15] for n in quedan}
         # de los ultimos 7 dias hay copia de cada uno; de hace 8, no
         for d in range(7):
             self.assertIn((ahora - dt.timedelta(days=d)).strftime("%Y%m%d"), dias_con_copia)
         self.assertNotIn((ahora - dt.timedelta(days=8)).strftime("%Y%m%d"), dias_con_copia)
-        self.assertLessEqual(len(quedan), 10 + 7)
+        # las 10 ultimas (dias 0, 1, 2 enteros y la de las 15 h del 3) y una por
+        # cada dia del 3 al 6, que esa ya es la de las 15 h del 3: 10 + 3
+        self.assertEqual(len(quedan), 10 + 3)
 
     def test_dos_copias_en_el_mismo_segundo_no_se_pisan(self):
         t = dt.datetime(2026, 11, 11, 10, 0, 0)
