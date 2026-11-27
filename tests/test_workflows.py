@@ -25,6 +25,13 @@ def jobs(texto):
             for k, m in enumerate(marcas)}
 
 
+def limite_del_job(texto):
+    """timeout-minutes del propio job (a 4 espacios), o None. No vale el de un
+    paso (8 o mas espacios) ni una mencion en un comentario."""
+    m = re.search(r"^    timeout-minutes:[ \t]*(\d+)", texto, re.M)
+    return int(m.group(1)) if m else None
+
+
 def permisos_generales(texto):
     """El bloque permissions: de primer nivel (sin sangria), o None."""
     m = re.search(r"^permissions:[ \t]*\n((?:[ \t]+.*\n)+)", texto, re.M)
@@ -40,7 +47,15 @@ class TestWorkflows(unittest.TestCase):
             js = jobs(leer(nombre))
             self.assertTrue(js, nombre)
             for job, texto in js.items():
-                self.assertIn("timeout-minutes:", texto, f"{nombre}: {job}")
+                self.assertIsNotNone(limite_del_job(texto), f"{nombre}: {job}")
+
+    def test_el_limite_de_un_paso_no_cuenta_como_el_del_job(self):
+        sin_limite = ("\njobs:\n  compilar:\n    runs-on: windows-latest\n"
+                      "    # timeout-minutes: 90\n    steps:\n      - name: Compilar\n"
+                      "        timeout-minutes: 50\n        run: cargo build\n")
+        self.assertIsNone(limite_del_job(jobs(sin_limite)["compilar"]))
+        con_limite = sin_limite.replace("    # timeout-minutes: 90\n", "    timeout-minutes: 90\n")
+        self.assertEqual(limite_del_job(jobs(con_limite)["compilar"]), 90)
 
     def test_todos_declaran_permisos_y_solo_publicar_escribe(self):
         for nombre in sorted(os.listdir(CARPETA)):

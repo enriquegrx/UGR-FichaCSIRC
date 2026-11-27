@@ -818,8 +818,10 @@ Se ha olvidado varias veces y la documentacion queda mintiendo. Antes de etiquet
 ## Tests
 - Rust: `cargo test` en `tauri/` (77 tests tras la 4.0.0-rc.8, 3 de ellos
   ignorados), en cada módulo.
-- Python: `python -m unittest discover -s tests -t .` (o `run_tests.bat`), 341
-  tests tras la 4.0.0-rc.8 con la red simulada (`test_workflows.py` mira los
+- Python: `python -m unittest discover -s tests -t .` (o `run_tests.bat`), con la
+  red simulada. Tras la 4.0.0-rc.8 son 378 en CI (`CI=true`) y 342 en local,
+  donde `test_gui_acciones.py` (37 pruebas Tkinter) se salta entero y cuenta
+  como uno solo (`test_workflows.py` mira los
   workflows de `.github`). Incluyen las pruebas de humo de
   la ventana (`web/humo.js`, en Edge o Chrome sin ventana). El reparto de abajo
   es el de la 3.0 y se deja como referencia:
