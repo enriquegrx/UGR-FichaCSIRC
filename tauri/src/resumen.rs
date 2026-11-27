@@ -150,23 +150,31 @@ pub async fn pintar_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32) -> Value {
 
 /// (registrado, objetivo hasta 'hasta') de un mes con los apuntes ya leidos.
 fn estado_mes(reglas: &Reglas, anio: i32, mes: u32, pd: &HashMap<String, Vec<Apunte>>, hasta: NaiveDate,
-              tt: &HashMap<String, f64>) -> (f64, f64) {
+              tt: &HashMap<String, Option<f64>>) -> (f64, f64, bool) {
     let acts = reglas.actividades_de_permiso();
-    let (mut reg, mut obj) = (0.0, 0.0);
+    let (mut reg, mut obj, mut sin_leer) = (0.0, 0.0, false);
     let mut d = NaiveDate::from_ymd_opt(anio, mes, 1).unwrap();
     while d.month() == mes && d <= hasta {
         if d.weekday().num_days_from_monday() < 5 {
             let aps = pd.get(&d.to_string());
-            obj += reglas.objetivo_dia(d, aps.map(|v| v.as_slice()), &acts);
-            // teletrabajo con INARI: sus horas (cubos disjuntos, sin doble conteo)
-            reg += match tt.get(&d.to_string()) {
-                Some(h) => *h,
-                None => aps.map(|v| horas_dia(v)).unwrap_or(0.0),
+            // teletrabajo con INARI: sus horas (cubos disjuntos, sin doble conteo);
+            // un dia que no se pudo leer no cuenta (ni horas ni objetivo)
+            let r = match tt.get(&d.to_string()) {
+                Some(Some(h)) => Some(*h),
+                Some(None) => None,
+                None => Some(aps.map(|v| horas_dia(v)).unwrap_or(0.0)),
             };
+            match r {
+                Some(h) => {
+                    reg += h;
+                    obj += reglas.objetivo_dia(d, aps.map(|v| v.as_slice()), &acts);
+                }
+                None => sin_leer = true,
+            }
         }
         d += Duration::days(1);
     }
-    (reg, obj)
+    (reg, obj, sin_leer)
 }
 
 /// Tareas mas usadas en el periodo (por tarea Y actividad) y sus horas
@@ -287,10 +295,10 @@ pub async fn resumen_franja(e: &Estado, cfg: &Cfg) -> Value {
 }
 
 /// Teletrabajo con INARI: {iso: horas en INARI} de los dias de teletrabajo
-/// del rango (0 si no se pudieron leer, como la app de Python). Tras el
-/// primer fallo no se sigue preguntando: sin VPN cada dia esperaba sus 20 s
-/// y la franja tardaba minutos en salir.
-pub async fn horas_inari(cfg: &Cfg, reglas: &Reglas, desde: NaiveDate, hasta: NaiveDate) -> HashMap<String, f64> {
+/// del rango (None si no se pudieron leer). Tras el primer fallo no se sigue
+/// preguntando: sin VPN cada dia esperaba sus 20 s y la franja tardaba
+/// minutos en salir.
+pub async fn horas_inari(cfg: &Cfg, reglas: &Reglas, desde: NaiveDate, hasta: NaiveDate) -> HashMap<String, Option<f64>> {
     if !crate::inari::configurado(cfg) {
         return HashMap::new();
     }
@@ -304,7 +312,7 @@ pub async fn horas_inari(cfg: &Cfg, reglas: &Reglas, desde: NaiveDate, hasta: Na
             Err(_) => break,
         }
     }
-    con_ceros(dias, horas)
+    sin_leer_tras_fallo(dias, horas)
 }
 
 /// Los dias L-V de teletrabajo del rango, en orden.
@@ -320,16 +328,29 @@ fn dias_de_teletrabajo(reglas: &Reglas, desde: NaiveDate, hasta: NaiveDate) -> V
     out
 }
 
-/// {dia: horas} con 0 en los que no se llegaron a leer.
-fn con_ceros(dias: Vec<String>, horas: Vec<f64>) -> HashMap<String, f64> {
+/// {dia: horas} con None en los que no se llegaron a leer.
+fn sin_leer_tras_fallo(dias: Vec<String>, horas: Vec<f64>) -> HashMap<String, Option<f64>> {
     let mut h = horas.into_iter();
-    dias.into_iter().map(|d| (d, h.next().unwrap_or(0.0))).collect()
+    dias.into_iter().map(|d| (d, h.next())).collect()
+}
+
+/// Texto de un mes de la franja; si algun dia de INARI no se pudo leer, se
+/// dice (esos dias no cuentan) en vez de darlos por 0 h.
+pub fn texto_mes(reg: f64, obj: f64, sin_leer: bool) -> (bool, String) {
+    let cubierto = reg >= obj - 0.001;
+    let texto = match (cubierto, sin_leer) {
+        (true, false) => "al día ✔".to_string(),
+        (true, true) => "INARI sin leer".to_string(),
+        (false, false) => format!("faltan {}", fmt_horas(obj - reg)),
+        (false, true) => format!("faltan {} (INARI sin leer)", fmt_horas(obj - reg)),
+    };
+    (cubierto && !sin_leer, texto)
 }
 
 /// La franja ya con los apuntes leidos (None = sin red) y las horas de
 /// permiso imputadas: sin red, para poder compararla con la de Python.
 pub fn franja(reglas: &Reglas, aps: Option<Vec<Apunte>>, h: NaiveDate, pt: &HashMap<String, f64>,
-              tt: &HashMap<String, f64>) -> Value {
+              tt: &HashMap<String, Option<f64>>) -> Value {
     let (ant, ant_primero) = mes_anterior(h);
     let mut out = json!({"permisos": [], "meses": [], "habituales": null});
     if let Some(aps) = aps {
@@ -345,11 +366,11 @@ pub fn franja(reglas: &Reglas, aps: Option<Vec<Apunte>>, h: NaiveDate, pt: &Hash
         let pd = por_dia(aps);
         let mut meses = Vec::new();
         for (anio, mes, hasta, siempre) in [(h.year(), h.month(), h, true), (ant.year(), ant.month(), ant, false)] {
-            let (reg, obj) = estado_mes(reglas, anio, mes, &pd, hasta, tt);
-            let al_dia = reg >= obj - 0.001;
+            let (reg, obj, sin_leer) = estado_mes(reglas, anio, mes, &pd, hasta, tt);
+            let (al_dia, texto) = texto_mes(reg, obj, sin_leer);
             if siempre || !al_dia {
                 meses.push(json!({"titulo": capital(MESES[mes as usize - 1]), "anio": anio, "mes": mes, "al_dia": al_dia,
-                                  "texto": if al_dia { "al día ✔".to_string() } else { format!("faltan {}", fmt_horas(obj - reg)) }}));
+                                  "texto": texto}));
             }
         }
         out["meses"] = json!(meses);
@@ -509,15 +530,32 @@ mod tests {
     }
 
     /// Tras el primer fallo de INARI ya no se pregunta mas: los dias que
-    /// quedan, a 0 (como si no se hubieran podido leer).
+    /// quedan, sin leer (None).
     #[test]
     fn inari_caido_no_pregunta_dia_a_dia() {
         let reglas = Reglas::desde(&Cfg(json!({"teletrabajo": ["2026-11-03", "2026-11-05", "2026-11-07", "2026-11-10"]})
             .as_object().unwrap().clone()));
         let dias = dias_de_teletrabajo(&reglas, NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(), NaiveDate::from_ymd_opt(2026, 11, 10).unwrap());
         assert_eq!(dias, ["2026-11-03", "2026-11-05", "2026-11-10"]);   // el sabado no
-        let m = con_ceros(dias, vec![2.5]);
-        assert_eq!((m["2026-11-03"], m["2026-11-05"], m["2026-11-10"]), (2.5, 0.0, 0.0));
+        let m = sin_leer_tras_fallo(dias, vec![2.5]);
+        assert_eq!((m["2026-11-03"], m["2026-11-05"], m["2026-11-10"]), (Some(2.5), None, None));
+    }
+
+    /// Los dias de INARI que no se pudieron leer no cuentan como 0 h: la
+    /// franja no dice «faltan» por ellos, dice que INARI esta sin leer.
+    #[test]
+    fn franja_con_inari_sin_leer() {
+        let reglas = Reglas::desde(&Cfg(json!({"jornada_invierno": 7.0, "tiene_verano": false,
+            "teletrabajo": ["2026-11-03"]}).as_object().unwrap().clone()));
+        let aps = vec![ap("10", "soporte", "2026-11-02", 7.0)];
+        let h = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+        let tt = HashMap::from([("2026-11-03".to_string(), None)]);
+        let f = franja(&reglas, Some(aps.clone()), h, &HashMap::new(), &tt);
+        assert_eq!((&f["meses"][0]["texto"], &f["meses"][0]["al_dia"]), (&json!("INARI sin leer"), &json!(false)), "{f}");
+        let tt = HashMap::from([("2026-11-03".to_string(), Some(7.0))]);
+        let f = franja(&reglas, Some(aps), h, &HashMap::new(), &tt);
+        assert_eq!(f["meses"][0]["texto"], "al día ✔", "{f}");
+        assert_eq!(texto_mes(3.0, 7.0, true).1, "faltan 4h (INARI sin leer)");
     }
 
     /// Con minutos sueltos (permiso de 1:20: 5,17 h que vuelven 5,1667) el mes

@@ -1463,6 +1463,18 @@ def horas_permiso(fecha_iso):
     return round(total, 2)
 
 
+def dia_sin_permiso(fecha_iso):
+    """Por que ese dia no admite un permiso (texto), o None si lo admite."""
+    try:
+        dia = dt.date.fromisoformat(fecha_iso)
+    except (TypeError, ValueError):
+        return "Fecha no válida."
+    # En un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin motivo.
+    if dia.weekday() >= 5 or es_no_laborable(fecha_iso):
+        return "Ese día no es laborable: un permiso solo se pone en un día de trabajo."
+    return None
+
+
 def anadir_permiso(fecha_iso, tipo_id, horas):
     """Añade un permiso de 'horas' al dia. Lanza ValueError si no es valido.
 
@@ -1473,13 +1485,10 @@ def anadir_permiso(fecha_iso, tipo_id, horas):
         raise ValueError("Las horas del permiso deben ser un número positivo.")
     if tipo_permiso(tipo_id) is None:
         raise ValueError("Tipo de permiso desconocido.")
-    try:
-        dia = dt.date.fromisoformat(fecha_iso)
-    except ValueError:
-        raise ValueError("Fecha no válida.")
-    # En un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin motivo.
-    if dia.weekday() >= 5 or es_no_laborable(fecha_iso):
-        raise ValueError("Ese día no es laborable: un permiso solo se pone en un día de trabajo.")
+    motivo = dia_sin_permiso(fecha_iso)
+    if motivo:
+        raise ValueError(motivo)
+    dia = dt.date.fromisoformat(fecha_iso)
     # Tope: lo que valga un dia completo de permiso (7 h) o la jornada si fuera
     # mayor. Con jornada fichada 6,5 h un dia entero de permiso son 7 h, asi que
     # no se puede topar en la jornada o no dejaria registrarlo.

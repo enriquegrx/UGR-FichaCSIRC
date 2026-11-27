@@ -209,15 +209,16 @@ pub fn anadir_permiso(e: &Estado, cfg: &Cfg, iso: &str, tipo: &str, horas: &Valu
     let Some(t) = reglas.tipos.iter().find(|t| t.id == tipo) else {
         return Ok(json!({"error": "Tipo de permiso desconocido."}));
     };
+    let Ok(d) = NaiveDate::parse_from_str(iso, "%Y-%m-%d") else { return Ok(json!({"error": "Fecha no válida."})) };
+    // en un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin
+    // motivo. Antes que el saldo: no se pide confirmar algo que se va a rechazar.
+    if d.weekday().num_days_from_monday() >= 5 || reglas.es_no_laborable(iso) {
+        return Ok(json!({"error": NO_LABORABLE_PERMISO}));
+    }
     let disp = disponible(e, &reglas, t, hoy());
     if h > disp && !confirmado {
         return Ok(json!({"confirmar": format!("Te quedan {} de «{}» y vas a usar {}. ¿Continuar?",
                                               fmt_hhmm(disp), t.nombre, fmt_hhmm(h))}));
-    }
-    let Ok(d) = NaiveDate::parse_from_str(iso, "%Y-%m-%d") else { return Ok(json!({"error": "Fecha no válida."})) };
-    // en un dia no laborable no cuenta (ni se ve): se descontaria del saldo sin motivo
-    if d.weekday().num_days_from_monday() >= 5 || reglas.es_no_laborable(iso) {
-        return Ok(json!({"error": NO_LABORABLE_PERMISO}));
     }
     // tope: un dia completo de permiso (7 h) o la jornada si fuera mayor
     let tope = reglas.jornada_de(d).max(reglas.horas_dia_permiso());
@@ -616,6 +617,9 @@ mod tests {
         let e = Estado::default();
         for iso in ["2026-12-07", "2026-12-12"] {
             assert_eq!(anadir_permiso(&e, &c, iso, "ap", &json!("1:00"), true).unwrap()["error"], NO_LABORABLE_PERMISO);
+            // sin saldo de sobra: se rechaza el dia, no se pide antes confirmar el saldo
+            let r = anadir_permiso(&e, &c, iso, "ap", &json!("99:00"), false).unwrap();
+            assert_eq!((&r["error"], r.get("confirmar")), (&json!(NO_LABORABLE_PERMISO), None));
         }
     }
 

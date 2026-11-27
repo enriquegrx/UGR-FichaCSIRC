@@ -654,13 +654,14 @@ pub async fn resumen_mes(e: &Estado, cfg: &Cfg, anio: i32, mes: u32, hoy: NaiveD
             obj_mes += obj;
             // en un dia de teletrabajo con INARI cuentan sus horas (cubos disjuntos)
             let reg: f64 = match tt.get(&d.to_string()) {
-                Some(h) => {
+                Some(Some(h)) => {
                     if *h > 0.0 {
                         tt_horas += h;
                         tt_dias += 1;
                     }
                     *h
                 }
+                Some(None) => 0.0,   // INARI sin leer
                 None => ap.map(|v| crate::reglas::horas_dia(v)).unwrap_or(0.0),
             };
             total += reg;

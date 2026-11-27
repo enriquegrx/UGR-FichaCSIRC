@@ -981,26 +981,49 @@ class Api:
                       "servicios_minimos": "Servicios mínimos",
                       "conciliacion": "Conciliación"}
 
-    def _estado_mes(self, anio, mes, por_dia, hasta):
-        """(registrado, objetivo hasta 'hasta') de un mes con los apuntes ya
-        leidos. Teletrabajo con INARI: cuentan sus horas (cubos disjuntos)."""
+    def _estado_mes(self, anio, mes, por_dia, hasta, inari=None):
+        """(registrado, objetivo hasta 'hasta', INARI sin leer) de un mes con
+        los apuntes ya leidos. Teletrabajo con INARI: cuentan sus horas (cubos
+        disjuntos); un dia que no se pudo leer no cuenta (ni horas ni
+        objetivo) y, tras el primer fallo, no se sigue preguntando (sin VPN
+        cada dia esperaba su tiempo). 'inari' ({"caido": bool}) comparte ese
+        corte entre los meses de la franja."""
         inari_cfg = destinos.configurado()
         acts = actividades_de_permiso()
+        inari = inari if inari is not None else {"caido": False}
         reg = obj = 0.0
+        sin_leer = False
         for n in range(1, calendar.monthrange(anio, mes)[1] + 1):
             d = dt.date(anio, mes, n)
             if d.weekday() >= 5 or d > hasta:
                 continue
             iso = d.isoformat()
-            obj += objetivo_dia(d, por_dia.get(iso), acts)
             if inari_cfg and core.es_teletrabajo(iso):
-                try:
-                    reg += round(destinos.horas_dia(iso), 2)
-                except Exception:
-                    pass
+                h = None
+                if not inari["caido"]:
+                    try:
+                        h = round(destinos.horas_dia(iso), 2)
+                    except Exception:
+                        inari["caido"] = True
+                if h is None:
+                    sin_leer = True
+                    continue
+                reg += h
             else:
                 reg += horas_dia(por_dia.get(iso))
-        return reg, obj
+            obj += objetivo_dia(d, por_dia.get(iso), acts)
+        return reg, obj, sin_leer
+
+    @staticmethod
+    def _texto_mes(reg, obj, sin_leer):
+        """(al dia, texto) de un mes de la franja: si algun dia de INARI no se
+        pudo leer se dice, en vez de darlo por 0 h."""
+        cubierto = reg >= obj - 0.001
+        if cubierto:
+            texto = "INARI sin leer" if sin_leer else "al día ✔"
+        else:
+            texto = f"faltan {_horas(obj - reg)}" + (" (INARI sin leer)" if sin_leer else "")
+        return cubierto and not sin_leer, texto
 
     MAX_HABITUALES = 5
 
@@ -1048,15 +1071,15 @@ class Api:
             acts = actividades_de_permiso()
             for f in out["habituales"]["filas"]:
                 f["permiso"] = f["actividad"].strip().lower() in acts
+            inari = {"caido": False}
             for anio, mes, hasta, siempre in ((hoy.year, hoy.month, hoy, True),
                                               (ant.year, ant.month, ant, False)):
-                reg, obj = self._estado_mes(anio, mes, por_dia, hasta)
-                al_dia = reg >= obj - 0.001
+                reg, obj, sin_leer = self._estado_mes(anio, mes, por_dia, hasta, inari)
+                al_dia, texto = self._texto_mes(reg, obj, sin_leer)
                 if siempre or not al_dia:      # el anterior, solo si quedo a medias
                     out["meses"].append({
                         "titulo": self.MESES[mes - 1].capitalize(), "anio": anio, "mes": mes,
-                        "al_dia": al_dia,
-                        "texto": "al día ✔" if al_dia else f"faltan {_horas(obj - reg)}"})
+                        "al_dia": al_dia, "texto": texto})
         except Exception:
             out["meses"] = []                  # sin red: el resto sigue valiendo
         for t in core.permisos_tipos():
@@ -1457,12 +1480,16 @@ class Api:
     # ---- borrar / deshacer ----
     def _borrar_uno(self, fecha, entry_id, destino):
         """Borra un apunte y devuelve el paso para deshacerlo (None si es un
-        slot de INARI: esos no se pueden recrear tal cual)."""
+        slot de INARI: esos no se pueden recrear tal cual).
+        Si el apunte esta cargado, manda su destino (la web pone "op" cuando no
+        lo sabe): un slot de INARI nunca debe acabar en un DELETE de ProyectosTic."""
+        datos = next((a for a in (self._cache.get(fecha) or [])
+                      if str(a["id"]) == str(entry_id)), None)
+        if datos and datos.get("destino"):
+            destino = datos["destino"]
         if destino == "inari":
             destinos.borrar(entry_id)
             return None
-        datos = next((a for a in (self._cache.get(fecha) or [])
-                      if str(a["id"]) == str(entry_id)), None)
         core.eliminar_entrada(entry_id)
         if not datos:
             return None
@@ -1520,9 +1547,10 @@ class Api:
     def deshacer(self):
         """Deshace la ULTIMA accion de la pila; Ctrl+Z otra vez, la anterior.
         Del final al principio: recrea lo borrado, devuelve las horas editadas a
-        como estaban y borra lo que se anadio. Lo que falle (sin red, o ya no
-        existe) se queda en la pila para reintentarlo con el siguiente Ctrl+Z,
-        en vez de perderse."""
+        como estaban y borra lo que se anadio. Lo que ya no existe (404) al
+        borrar se da por hecho, y al editar se quita de la pila con aviso; el
+        resto de fallos (sin red, 5xx, otros errores) se queda en la pila para
+        reintentarlo con el siguiente Ctrl+Z, en vez de perderse."""
         if not self._pila:
             return {"restaurados": 0, "errores": 0, "ultimo": "", "texto": "",
                     "pendiente": False, **self.deshacer_estado()}
@@ -3131,6 +3159,10 @@ class Api:
         h = core.parsear_horas(horas)
         if not h or h <= 0:
             return {"error": "Escribe las horas como 3:00 o 3,5."}
+        # el dia, antes que el saldo: no se pide confirmar algo que se va a rechazar
+        motivo = core.dia_sin_permiso(iso)
+        if motivo:
+            return {"error": motivo}
         disp = core.permiso_disponible(tipo_id)
         if h > disp and not confirmado:
             t = core.tipo_permiso(tipo_id) or {}

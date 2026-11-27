@@ -112,7 +112,7 @@ pub fn calcular(reglas: &Reglas, aps: &[Apunte], periodo: &str, r: NaiveDate, ho
     // lo registrado, dia a dia a centesimas (como la tarjeta): con minutos
     // sueltos la suma cruda quedaba un pelo por debajo y salia «Te faltan 0h»
     let total: f64 = por_dia.values().map(|v| horas_dia(v)).sum();
-    let pct =|h: f64| if total > 0.0 { redondo(100.0 * h / total) } else { 0 };
+    let pct = |h: f64| if total > 0.0 { redondo(100.0 * h / total) } else { 0 };
     let nombres: HashMap<String, String> = aps.iter()
         .map(|a| (if a.wp_id.is_empty() { a.wp_titulo.clone() } else { a.wp_id.clone() }, a.wp_titulo.clone())).collect();
     let por_tarea = mas_comunes(aps.iter().map(|a| (if a.wp_id.is_empty() { a.wp_titulo.clone() } else { a.wp_id.clone() }, a.horas)));

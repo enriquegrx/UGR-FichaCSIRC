@@ -164,6 +164,23 @@ class TestFranja(Base):
         self.assertEqual(len(h["filas"]), 4)
         self.assertEqual(web.Api._habituales([], dt.date(2026, 9, 1))["filas"], [])
 
+    def test_inari_caido_no_cuenta_como_0h_ni_pregunta_cada_dia(self):
+        """Sin VPN: se pregunta a INARI una sola vez y esos dias no cuentan
+        (ni horas ni objetivo): la franja dice "INARI sin leer", no "faltan"."""
+        hoy = dt.date(2026, 10, 2)                  # viernes
+        apuntes = [dict(apunte(1, 7), fecha="2026-10-01")]
+        core.TELETRABAJO.update({"2026-10-02", "2026-09-29", "2026-09-30"})
+        with mock.patch.object(core, "entradas_rango", return_value=apuntes), \
+             mock.patch.object(web.destinos, "configurado", lambda: True), \
+             mock.patch.object(web.destinos, "horas_dia", side_effect=RuntimeError("sin VPN")) as m_h, \
+             mock.patch.object(web.dt, "date", wraps=dt.date) as m_date:
+            m_date.today.return_value = hoy
+            r = self.api.resumen_franja()
+        self.assertEqual(m_h.call_count, 1)
+        self.assertEqual((r["meses"][0]["texto"], r["meses"][0]["al_dia"]), ("INARI sin leer", False))
+        self.assertEqual(web.Api._texto_mes(3, 7, True), (False, "faltan 4h (INARI sin leer)"))
+        self.assertEqual(web.Api._texto_mes(7, 7, False), (True, "al día ✔"))
+
     def test_sin_red_sigue_mostrando_permisos(self):
         with mock.patch.object(core, "entradas_rango", side_effect=RuntimeError("red")):
             r = self.api.resumen_franja()
@@ -662,6 +679,18 @@ class TestBorrarYMarcas(Base):
         m_op.assert_not_called()
         self.assertEqual((r["eliminados"], r["puede_deshacer"]), (1, False))
 
+    def test_slot_inari_cargado_manda_aunque_la_web_diga_op(self):
+        # la web pone "op" cuando la fila no trae destino: manda lo cargado
+        self.api._cache[L.isoformat()] = [
+            {"id": 100, "horas": 2.0, "wp_titulo": "T", "actividad": "INARI · Teletrabajo",
+             "comentario": "", "wp_id": None, "destino": "inari"}]
+        with mock.patch.object(web.destinos, "borrar") as m_inari, \
+             mock.patch.object(core, "eliminar_entrada") as m_op:
+            r = self.api.eliminar([{"id": "100", "fecha": L.isoformat(), "destino": "op"}])
+        m_inari.assert_called_once_with("100")
+        m_op.assert_not_called()
+        self.assertEqual((r["eliminados"], r["puede_deshacer"]), (1, False))
+
     def test_accion_dia(self):
         iso = L.isoformat()
         with mock.patch.object(core, "guardar_config_valor"):
@@ -885,6 +914,17 @@ class TestDialogos(Base):
         self.assertEqual(r, {"ok": True, "horas": "3:00"})
         m_add.assert_called_once_with(L.isoformat(), "asuntos_particulares", 3.0)
         self.assertIn("error", self.api.anadir_permiso(L.isoformat(), "x", "abc"))
+
+    def test_permiso_en_dia_no_laborable_no_pide_confirmar(self):
+        core.NO_LABORABLES[L.isoformat()] = "festivo"
+        sabado = (LUNES - dt.timedelta(days=2)).isoformat()
+        with mock.patch.object(core, "permiso_disponible", return_value=1.0), \
+             mock.patch.object(core, "anadir_permiso") as m_add:
+            for iso in (L.isoformat(), sabado):
+                r = self.api.anadir_permiso(iso, "asuntos_particulares", "3:00")
+                self.assertNotIn("confirmar", r)
+                self.assertIn("no es laborable", r["error"])
+        m_add.assert_not_called()
 
     def test_permisos_del_anio_todo_o_nada(self):
         with mock.patch.object(core, "anadir_concesion") as m_add, \
