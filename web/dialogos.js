@@ -34,6 +34,7 @@ function dialogo({ titulo, ancho = 520, botones = [] }) {
     capa.remove();
     const i = pila.indexOf(d);
     if (i >= 0) pila.splice(i, 1);
+    if (!pila.length && typeof trasCerrarDialogos === "function") trasCerrarDialogos();
   };
   for (const b of botones) {
     const btn = el("button", { class: b.clase || "", text: b.texto });

@@ -30,10 +30,6 @@
    Se activa con data-tema="oscuro" en <html> (menu Ver) o, en "sistema", cuando
    el sistema operativo va en oscuro. Los textos de estado (verde, ambar, azul,
    rojo) se aclaran para que contrasten sobre fondo oscuro. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-tema="claro"]) { --oscuro: 1; }
-}
-:root[data-tema="oscuro"] { --oscuro: 1; }
 @media (prefers-color-scheme: dark) { :root:not([data-tema="claro"]) { color-scheme: dark; } }
 :root[data-tema="oscuro"] { color-scheme: dark; }
 :root[data-tema="oscuro"], :root:not([data-tema="claro"]).sistema-oscuro {
@@ -141,6 +137,13 @@ main {
   overflow: auto;
   padding: 12px;
   display: flex; flex-direction: column; gap: 10px;
+  /* la barra de la semana responde a su ancho (@container), no al de la
+     ventana: con el zoom de la app (Ctrl +) la ventana no cambia, pero el
+     sitio para la barra si */
+  container-type: inline-size;
+  /* el foco por teclado no se queda debajo de la barra fija (su alto lo mide
+     app.js en --alto-barra) */
+  scroll-padding-top: calc(var(--alto-barra, 0px) + 8px);
 }
 .panel {
   background: var(--panel);
@@ -188,7 +191,12 @@ button.peligro:hover:not(:disabled) { background: var(--peligro-bg-hover); }
 button.enlace { border: 0; background: none; color: var(--primario); padding: 0 6px; text-decoration: underline; }
 
 /* ---------- pantalla del PIN: tapa todo hasta acertarlo ---------- */
-.bloqueo { position: fixed; inset: 0; z-index: 50; background: var(--fondo);
+/* Capas (z-index), de abajo arriba: barra de la semana 5 (dentro de main: la
+   de Por completar 2 y el globo del aviso 25), .modal 30 y dialogos 30+n,
+   aviso Deshacer 40, galleta del nivel 45, menu 70, buscador de tareas
+   80, pantalla del PIN 100 y, por encima de todo, la pregunta #modal 110 (la
+   de «He olvidado el PIN» sale sobre la pantalla del PIN). */
+.bloqueo { position: fixed; inset: 0; z-index: 100; background: var(--fondo);
            display: flex; align-items: center; justify-content: center; padding: 16px; }
 .bloqueo-caja { background: var(--panel); border: 1px solid var(--borde); border-radius: 12px;
                 box-shadow: var(--sombra); padding: 28px 32px; width: min(340px, 100%);
@@ -210,31 +218,35 @@ input, select {
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--primario); outline-offset: 1px; }
 
 /* ---------- barra de semana ---------- */
-.barra-semana { display: flex; align-items: center; gap: 12px; }
 /* Se queda arriba al bajar por la pagina (en un portatil, con muchas favoritas,
-   la ventana no da para todo): la navegacion y «Tareas» siempre a mano. */
-.barra-semana { position: sticky; top: 0; z-index: 5; flex: none;
-  /* tapa el hueco de encima, para que no asome lo que pasa por debajo */
-  box-shadow: 0 -13px 0 var(--fondo), var(--sombra); }
+   la ventana no da para todo): la navegacion y «Tareas» siempre a mano.
+   Pegada, toca el borde de arriba de main: no hay hueco que tapar. */
+.barra-semana { display: flex; align-items: center; gap: 12px;
+                position: sticky; top: 0; z-index: 5; flex: none; }
 .barra-semana button { flex: none; white-space: nowrap; }     /* ni se encogen ni se parten en dos lineas */
 .barra-semana > button { position: relative; }
 .nav, .selector-vista { flex: none; }
 .nav { display: flex; gap: 4px; }
 .titulo-semana { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 4px 14px; flex-wrap: wrap; }
 .titulo-semana strong { font-size: 16px; white-space: nowrap; }
-/* Ventana no muy ancha (un portatil de 1366 con Windows al 125 %): los botones
-   de la derecha se quedan en su icono. El rotulo sigue ahi para el lector de
-   pantalla, y el globo de ayuda lo dice al pasar el raton. */
-@media (max-width: 1180px) {
+/* Poco sitio (un portatil de 1366 con Windows al 125 %, o el texto ampliado
+   con Ctrl +): los botones de la derecha se quedan en su icono. El rotulo
+   sigue ahi para el lector de pantalla, y el globo de ayuda lo dice al pasar
+   el raton. Se mide el ancho de main (1180 px de ventana, menos su relleno). */
+@container (max-width: 1156px) {
   .barra-semana { gap: 8px; }
   .barra-semana .rot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #b-aviso.apagado .ico { margin-right: 0; }
 }
-/* Y con la ventana en su minimo, el titulo baja a su propia linea. */
-@media (max-width: 940px) {
-  .barra-semana { flex-wrap: wrap; row-gap: 6px; }
-  .titulo-semana { order: 9; flex-basis: 100%; }
+/* Y con menos aun (la ventana en su minimo), el titulo baja a su propia linea,
+   en un solo renglon: la barra fija no se lleva mas alto del que hace falta. */
+@container (max-width: 916px) {
+  .barra-semana { flex-wrap: wrap; row-gap: 4px; }
+  .titulo-semana { order: 9; flex-basis: 100%; flex-wrap: nowrap; overflow: hidden; }
+  .titulo-semana strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   /* el primero de los de la derecha se lleva el hueco: «Tareas» si se ve */
   #b-tareas:not([hidden]), #b-tareas[hidden] + #b-pend { margin-left: auto; }
+  /* (el globo del aviso, en esta misma anchura, mas abajo: junto a sus reglas) */
 }
 .total { color: var(--tenue); font-variant-numeric: tabular-nums; }
 
@@ -368,7 +380,7 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--borde-suave); vertical-ali
 
 /* ---------- menu contextual ---------- */
 .menu {
-  position: fixed; z-index: 20; min-width: 230px;
+  position: fixed; z-index: 70; min-width: 230px;
   background: var(--panel); border: 1px solid var(--borde); border-radius: 8px;
   box-shadow: 0 8px 24px rgba(16, 24, 40, .16); padding: 4px;
 }
@@ -419,8 +431,7 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--borde-suave); vertical-ali
 .lista { width: 100%; margin: 8px 0 4px; }
 .check.bloque { display: flex; margin: 4px 0; }
 .dlg hr { border: 0; border-top: 1px solid var(--borde); margin: 8px 0; }
-#modal { z-index: 60; }
-.menu { z-index: 70; }
+#modal { z-index: 110; }
 
 .nav-mes { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .nav-mes .mes { flex: 1; text-align: center; font-size: 16px; }
@@ -435,7 +446,6 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--borde-suave); vertical-ali
 .fila-dia { display: flex; justify-content: space-between; width: 100%; margin: 2px 0; text-align: left; }
 
 .lista-festivos { margin: 10px 0; max-height: 220px; overflow: auto; font-size: 13px; }
-.festivo { display: grid; grid-template-columns: 96px 1fr; gap: 8px; padding: 1px 0; }
 
 fieldset.permiso { border: 1px solid var(--borde); border-radius: 8px; margin: 0 0 10px; padding: 6px 12px 10px; }
 fieldset.permiso legend { font-weight: 600; padding: 0 4px; }
@@ -621,11 +631,10 @@ textarea.diagnostico { width: 100%; box-sizing: border-box; font: 12px/1.4 ui-mo
 .fila-copia { display: flex; align-items: center; gap: 12px; padding: 6px 2px; border-bottom: 1px solid var(--borde-suave); }
 
 /* importar festivos: dias UGR con casilla propia */
-.festivo { display: flex; align-items: center; gap: 8px; }
+.festivo { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
 .festivo .hueco { width: 13px; }
 .festivo.ugr { color: var(--permiso-fg); }
 .festivo.excluido { text-decoration: line-through; color: var(--tenue); }
-.bloqueo { z-index: 100; }
 
 /* ---------- dialogo "Editar dia" ---------- */
 .ed-cabeza { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -890,7 +899,6 @@ body.modo-estad #total-semana, body.modo-estad #tt-semana, body.modo-estad #esta
 #b-aviso.apagado { color: var(--tenue); }
 /* apagada no es una alarma: el icono, en gris (en color solo cuando avisa) */
 #b-aviso.apagado .ico { filter: grayscale(1); opacity: .7; }
-@media (max-width: 1180px) { #b-aviso.apagado .ico { margin-right: 0; } }
 /* el globo cuelga del boton (ancla), con su borde derecho al del boton */
 .ancla-aviso { position: relative; display: inline-flex; flex: none; }
 /* con el globo abierto, las franjas de aviso de debajo le dejan sitio: sus
@@ -907,6 +915,13 @@ body:has(#globo-aviso) .aviso-semana, body:has(#globo-aviso) .aviso-conexion { p
 .globo-aviso .cerrar-aviso { position: absolute; top: 6px; right: 8px; border: 0; background: none; color: var(--tenue);
                              font-size: 18px; padding: 0 4px; }
 .globo-botones { justify-content: flex-end; margin-top: 10px; }
+/* con la barra en dos lineas el boton esta en la primera: el globo cuelga del
+   borde de abajo de la barra, para no tapar el titulo de la semana */
+@container (max-width: 916px) {
+  .ancla-aviso { position: static; }
+  .globo-aviso { right: 12px; }
+  .globo-aviso::before { display: none; }
+}
 #b-pend.al-dia .n-pend { background: transparent; color: var(--exito); padding: 0 2px; }
 .pend-cabeza { gap: 14px; align-items: baseline; }
 .pend-cifras { font-size: 15px; font-weight: 600; color: var(--aviso); font-variant-numeric: tabular-nums; }
@@ -914,7 +929,6 @@ body:has(#globo-aviso) .aviso-semana, body:has(#globo-aviso) .aviso-conexion { p
 .b-deshacer-pend { font-weight: 600; border-color: var(--primario); color: var(--primario); }
 .b-deshacer-pend .n-deshacer:not(:empty) { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 12px;
                                            background: var(--primario); color: #fff; }
-/* la barra de acciones se queda a la vista al bajar por la lista */
 /* las fichas de los meses (y la del año): la elegida filtra la lista */
 .pend-fichas { display: grid; grid-template-columns: 1.6fr repeat(12, minmax(0, 1fr)); gap: 8px; margin: 12px 0 4px; }
 .pend-ficha { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0;
@@ -941,7 +955,9 @@ button.pend-ficha:hover { border-color: var(--hover-borde); }
                      box-shadow: 0 2px 6px color-mix(in srgb, var(--primario) 25%, transparent); }
 .pend-ficha.activa .pf-nombre { color: var(--primario); }
 @media (max-width: 1100px) { .pend-fichas { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
-.pend-barra { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+/* la barra de acciones se queda a la vista al bajar por la lista: justo debajo
+   de la de la semana, que tambien es fija (su alto, en --alto-barra) */
+.pend-barra { position: sticky; top: var(--alto-barra, 0px); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
               margin: 10px 0 6px; padding: 10px 12px; border-radius: 10px; background: var(--panel-alt); }
 .pend-marcados { font-size: 13px; font-variant-numeric: tabular-nums; }
 .pend-marcados:not(.tenue) { font-weight: 600; }
@@ -950,7 +966,7 @@ button.pend-ficha:hover { border-color: var(--hover-borde); }
                 font-size: 14px; cursor: pointer; }
 .pend-mes-cab b { color: var(--texto-fuerte); }
 .pend-mes-cab .tenue { font-size: 12px; }
-.pend-dia { display: grid; grid-template-columns: 18px 130px 90px minmax(0, 1fr) 90px auto auto; align-items: center;
+.pend-dia { display: grid; grid-template-columns: 18px 130px 90px minmax(0, 1fr) 90px auto auto auto; align-items: center;
             gap: 4px 12px; padding: 6px 4px; border-bottom: 1px solid var(--borde-suave); font-size: 13px; cursor: pointer; }
 .pend-dia:hover { background: var(--apunte-hover); }
 .pend-dia.marcado { background: var(--seleccion); }
@@ -971,7 +987,6 @@ button.pend-ficha:hover { border-color: var(--hover-borde); }
 .pend-modo button { padding: 5px 14px; font-size: 13px; }
 .pend-mas { padding: 0 8px; line-height: 20px; font-size: 15px; border-color: transparent; background: transparent; color: var(--tenue); }
 .pend-mas:hover { border-color: var(--borde); color: var(--texto); }
-.pend-dia { grid-template-columns: 18px 130px 90px minmax(0, 1fr) 90px auto auto auto; }
 .pend-dia.exceso { cursor: default; }
 .pend-quitar { font-size: 12px; padding: 2px 10px; white-space: nowrap; }
 .pend-dia.exceso .pend-mini > i { background: var(--primario); }

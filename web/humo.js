@@ -68,6 +68,18 @@
       ok(/Versión/.test(document.querySelector(".bloqueo").innerText), "sin versión");
       ok(dias().length === 0, "la semana se pintó antes de desbloquear");
     });
+    await prueba("«He olvidado el PIN» pregunta por encima de la pantalla del PIN", async () => {
+      const olvido = [...document.querySelectorAll(".bloqueo button")].find((b) => b.textContent.includes("olvidado"));
+      ok(olvido, "sin «He olvidado el PIN»");
+      olvido.click();
+      const modal = document.getElementById("modal"), si = document.getElementById("modal-si");
+      ok(await hasta(() => !modal.hidden), "no pregunta");
+      const r = si.getBoundingClientRect();
+      const encima = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      ok(encima === si || si.contains(encima), `la pregunta queda tapada por: ${encima?.className || encima?.tagName}`);
+      teclado("Escape");
+      ok(await hasta(() => modal.hidden) && document.querySelector(".bloqueo"), "Escape no cancela");
+    });
     await prueba("PIN incorrecto avisa y el bueno entra", async () => {
       const pin = document.querySelector(".pin-campo"), f = document.querySelector(".bloqueo-caja");
       pin.value = "0000"; f.requestSubmit();
@@ -810,6 +822,43 @@
       ok(document.documentElement.style.zoom === "1.1", "Ctrl+ no amplía");
       teclado("0", { ctrlKey: true });
       ok(document.documentElement.style.zoom === "", "Ctrl+0 no restaura");
+      // Ctrl + «+» con el foco en un dia: amplia, sin abrir su menu de añadir
+      dias()[0].focus();
+      dias()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "+", ctrlKey: true, bubbles: true, cancelable: true }));
+      ok(document.documentElement.style.zoom === "1.1" && $("menu").hidden, "Ctrl+ en un día abre su menú");
+      aplicarZoom(1, false);
+      // la barra de la semana responde a su sitio, no a la ventana: con el
+      // texto ampliado los botones se quedan en su icono y el titulo no se monta
+      const rot = () => getComputedStyle(document.querySelector("#b-estad .rot")).position;
+      const raf = () => espera(100);           // (requestAnimationFrame no llega sin ventana)
+      try {
+        ok(rot() !== "absolute", "sin zoom, en 1440 px, los botones ya van sin rótulo: la prueba no vale");
+        aplicarZoom(1.4, false);
+        await raf();
+        ok(rot() === "absolute", "con el texto al 140 % los botones de la barra siguen con su rótulo");
+        const t = $("titulo-semana").getBoundingClientRect();
+        const otros = [...document.querySelectorAll(".barra-semana > .nav, .barra-semana > .selector-vista, .barra-semana > button, .barra-semana > .ancla-aviso")]
+          .filter((b) => b.offsetParent).map((b) => b.getBoundingClientRect());
+        const pisa = (b) => b.left < t.right - 1 && t.left < b.right - 1 && b.top < t.bottom - 1 && t.top < b.bottom - 1;
+        ok(otros.length >= 5 && !otros.some(pisa), "con el texto al 140 % el título de la semana se monta sobre los botones");
+        // con la barra fija medida: lo que se pega debajo sabe su alto
+        const altoBarra = () => document.querySelector("main").style.getPropertyValue("--alto-barra");
+        ok(await hasta(() => altoBarra() === `${document.querySelector(".barra-semana").offsetHeight}px`),
+           `--alto-barra (${altoBarra()}) no es el alto de la barra (${document.querySelector(".barra-semana").offsetHeight}px)`);
+        // los menus salen junto a su boton (el zoom no los desplaza)
+        aplicarZoom(1.25, false);
+        await raf();
+        const ver = document.querySelector('.menubar [data-menu="ver"]');
+        ver.click();
+        const rb = ver.getBoundingClientRect(), rm = $("menu").getBoundingClientRect();
+        ok(Math.abs(rm.left - rb.left) < 3 && Math.abs(rm.top - (rb.bottom + 2)) < 3,
+           `con zoom el menú sale desplazado: botón ${Math.round(rb.left)},${Math.round(rb.bottom)} · menú ${Math.round(rm.left)},${Math.round(rm.top)}`);
+        cerrarMenu();
+      } finally {
+        cerrarMenu();
+        aplicarZoom(1, false);
+        await raf();
+      }
       const claro = getComputedStyle(document.body).backgroundColor;
       aplicarTema("oscuro");
       ok(getComputedStyle(document.body).backgroundColor !== claro, "el tema oscuro no cambia el fondo");
@@ -823,6 +872,15 @@
       ok(await hasta(() => $("estadisticas").querySelector(".pills-periodo button.activo")?.textContent === "Anual"), "no se abre en la vista anual");
       ok(!$("b-resumen"), "sigue el botón Resumen (ahora es el «cómo va» de Estadísticas)");
       ok(await hasta(() => $("estadisticas").querySelector(".estad-comova .comova-estado")), "no se ve «cómo va»");
+      // F5 recarga el panel (como ⟳) y no pone el título de la semana; Alt+1 no marca fichas que no se ven
+      const tituloEstad = $("titulo-semana").textContent, marcadosEstad = [...st.marcados].join();
+      teclado("F5");
+      await espera(400);
+      ok(await hasta(() => !$("estadisticas").hidden && $("titulo-semana").textContent === tituloEstad),
+         `F5 cambia el título de Estadísticas: «${$("titulo-semana").textContent}» (era «${tituloEstad}»)`);
+      ok(!/Cargando semana/.test($("estado").textContent), "F5 en Estadísticas carga la semana");
+      teclado("1", { altKey: true });
+      ok([...st.marcados].join() === marcadosEstad, "Alt+1 marca un día en Estadísticas");
       // un dia por completar: a su semana, con el dia marcado
       $("estadisticas").querySelector(".chip-dia").click();
       ok(await hasta(() => $("estadisticas").hidden && document.querySelector(".dia.marcado")), "el día por completar no lleva al día");
@@ -852,6 +910,12 @@
       ok(await hasta(() => !$("estadisticas").hidden && $("estadisticas").querySelector(".pend-dia")), "no se ve la lista de días");
       ok(getComputedStyle($("seccion-dias")).display === "none", "las fichas siguen a la vista");
       const p = $("estadisticas");
+      // su barra de acciones se pega debajo de la de la semana (que tambien es fija), no detras
+      const altoBarra = document.querySelector(".barra-semana").offsetHeight;
+      ok(altoBarra > 20 && await hasta(() => getComputedStyle(p.querySelector(".pend-barra")).top === `${altoBarra}px`),
+         `la barra de acciones se pega en ${getComputedStyle(p.querySelector(".pend-barra")).top}, no bajo la de la semana (${altoBarra}px)`);
+      ok(parseFloat(getComputedStyle(document.querySelector("main")).scrollPaddingTop) >= altoBarra,
+         "el foco puede quedar debajo de la barra fija (sin scroll-padding)");
       // fichas de los meses: la del año y 12 meses; la elegida filtra la lista
       ok(p.querySelectorAll(".pend-ficha").length === 13, "no salen las 13 fichas (año y meses)");
       p.querySelector(".pend-ficha.anual").click();
@@ -2084,6 +2148,10 @@
         ok(await hasta(() => dia(dA(0))?.apuntes.length === 1), "el + no añade al día marcado");
         hechos++;
         ok(dia(dA(0)).apuntes[0].horas === 7 && String(dia(dA(0)).apuntes[0].wp_id) === String(suelta.id), "no añade lo que le falta al día");
+        // la que no es habitual, con la actividad que le pondria el formulario (no sin ninguna)
+        const actSuelta = (await a.actividades(suelta.id)).preferida;
+        ok(dia(dA(0)).apuntes[0].actividad === actSuelta,
+           `el + de una favorita suelta no lleva su actividad: «${dia(dA(0)).apuntes[0].actividad}» (debía ser «${actSuelta}»)`);
         marcar(dA(0));
         fila(suelta.id).querySelector(".fav-mas").click();       // ya esta completo: nada que añadir
         ok(await hasta(() => !modal().hidden) && /Nada que añadir/.test($("modal-titulo").textContent), "a un día completo no avisa");
@@ -2121,6 +2189,7 @@
         ok(anadidos === 2 && dia(dA(1)).reg === 7 && dia(dA(2)).reg === 7 && dia(dA(0)).apuntes.length === 1,
            `no deja cada día completo: ${dia(dA(1)).reg} y ${dia(dA(2)).reg} (llamadas: ${anadidos})`);
         ok(await hasta(() => $("estado").textContent.includes("añadida a 2 días")), `la barra dice: ${$("estado").textContent}`);
+        ok(dia(dA(2)).apuntes[0].actividad === actSuelta, "a varios días, la favorita suelta va sin su actividad");
 
         // ---- la estrella la quita ahi mismo, y se puede deshacer (vuelve a su sitio)
         const orden = st.favLista.map((t) => t.id).join(), n = st.favLista.length;
@@ -2135,6 +2204,21 @@
         [...aviso.querySelectorAll("button")].find((b) => b.textContent === "Deshacer").click();
         ok(await hasta(() => st.favLista.map((t) => t.id).join() === orden), `Deshacer no la devuelve a su sitio: ${st.favLista.map((t) => t.id).join()}`);
         ok(aviso.hidden && fila(suelta.id) && filas().map((x) => x.dataset.id).join() === orden, "tras Deshacer la pestaña no queda como estaba");
+        // con ese aviso a la vista, Ctrl+Z hace lo mismo que su «Deshacer» (no deshace apuntes)
+        const deshacerMotor = a.deshacer;
+        let deshechos = 0;
+        a.deshacer = (...x) => { deshechos++; return deshacerMotor(...x); };
+        try {
+          ponerDeshacer(1, "algo");            // hay apuntes que deshacer: Ctrl+Z podria ir a por ellos
+          fila(suelta.id).querySelector(".fav-estrella").click();
+          ok(await hasta(() => !fila(suelta.id) && !aviso.hidden), "la estrella no la quita (2.ª vez)");
+          teclado("z", { ctrlKey: true });
+          ok(await hasta(() => st.favLista.map((t) => t.id).join() === orden), "Ctrl+Z con el aviso de la favorita no la devuelve");
+          ok(deshechos === 0 && aviso.hidden, `Ctrl+Z deshizo apuntes en vez de la favorita (${deshechos})`);
+        } finally {
+          a.deshacer = deshacerMotor;
+          ponerDeshacer(0);
+        }
 
         // ---- se recuerda: al volver a abrir, la pestaña que se dejo
         ok((await a.inicio()).pestana_tareas === "favoritas", "la pestaña elegida no queda guardada");
@@ -2174,6 +2258,54 @@
         ocultarAviso();
         estado("");
         await espera(300);
+      }
+    });
+    await prueba("«+» de dos habituales seguidas: cada una con su tarea, sus horas y su actividad", async () => {
+      const a = api(), actividades = a.actividades;
+      const antes = { lunes: st.lunes, marcados: st.marcados, tarea: $("tarea").value };
+      const filas = st.habituales?.filas || [];
+      const f1 = filas.find((f) => f.actividad), f2 = filas.find((f) => f1 && Number(f.wp_id) !== Number(f1.wp_id) && f.tipico !== f1.tipico);
+      const D = sumarDias(st.hoyLunes, 70);           // una semana vacia, lejos de las demas pruebas
+      let creados = [];
+      try {
+        ok(f1 && f2, "hacen falta dos habituales de tareas y horas distintas");
+        st.lunes = D; await cargarSemana();
+        st.marcados = new Set([D]); pintarMarcados();
+        // la primera tarda en contestar (ProyectosTIC por VPN): la segunda se pulsa entretanto
+        a.actividades = (id) => new Promise((r) => setTimeout(() => r(actividades(id)), Number(id) === Number(f1.wp_id) ? 400 : 0));
+        await Promise.all([usarHabitual(f1, true), usarHabitual(f2, true)]);
+        await cargarSemana();
+        creados = st.dias.find((d) => d.iso === D).apuntes;
+        ok(creados.length >= 1, "no se añadió nada");
+        for (const ap of creados) {
+          const f = [f1, f2].find((x) => String(x.wp_id) === String(ap.wp_id));
+          ok(f && ap.horas === f.tipico && (!f.actividad || ap.actividad === f.actividad),
+             `se registró ${ap.wp_id} con ${ap.horas}h y «${ap.actividad}»: no son las suyas`);
+        }
+        ok($("tarea").value === antes.tarea, "el «+» de una habitual cambia el formulario");
+      } finally {
+        a.actividades = actividades;
+        if (creados.length) await a.eliminar(creados.map((ap) => ({ fecha: D, id: ap.id, destino: "op" })));
+        st.lunes = antes.lunes; st.marcados = antes.marcados;
+        await cargarSemana();
+        pintarMarcados();
+        ocultarAviso();
+      }
+    });
+    await prueba("bloqueo por inactividad: «Nunca» lo apaga de verdad", async () => {
+      const pin = st.ini.pin;
+      try {
+        st.ini.pin = { ...pin, activo: true, auto_min: 15 };
+        vigilarInactividad();
+        ok(inactividadT !== null, "con 15 minutos no arma el temporizador");
+        st.ini.pin = { ...st.ini.pin, auto_min: 0 };     // «Nunca (solo al abrir)»
+        vigilarInactividad();
+        document.dispatchEvent(new MouseEvent("mousemove"));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+        ok(inactividadT === null, "con «Nunca», mover el ratón vuelve a armar el bloqueo");
+      } finally {
+        st.ini.pin = pin;
+        vigilarInactividad();
       }
     });
     await prueba("Mis favoritas (Gestionar…): se ordenan, se quitan y se añaden; el orden es el de la pestaña y el del campo Tarea", async () => {

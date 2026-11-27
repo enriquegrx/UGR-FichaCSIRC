@@ -33,8 +33,18 @@ function estado(texto) {
 }
 
 // Modal de pregunta propio (confirm() no es igual en todos los visores web).
-// Va por encima de cualquier dialogo abierto. Necesita el #modal de la pagina.
-function preguntar(titulo, texto, { soloAceptar = false, si = "Sí", no = "No" } = {}) {
+// Va por encima de cualquier dialogo abierto y de la pantalla del PIN (app.css).
+// Necesita el #modal de la pagina. Hay uno solo: si se pide otra pregunta con
+// una abierta (dos fallos a la vez de llamar()), espera su turno en vez de
+// pisarla, que dejaria la primera sin contestar para siempre.
+let colaModal = Promise.resolve();
+function preguntar(titulo, texto, opciones = {}) {
+  const turno = colaModal.then(() => mostrarPregunta(titulo, texto, opciones));
+  colaModal = turno.catch(() => {});
+  return turno;
+}
+function mostrarPregunta(titulo, texto, { soloAceptar = false, si = "Sí", no = "No" } = {}) {
+  const antes = document.activeElement;    // el foco vuelve donde estaba al cerrar
   return new Promise((resolver) => {
     $("modal-titulo").textContent = titulo;
     $("modal-texto").textContent = texto;
@@ -47,6 +57,7 @@ function preguntar(titulo, texto, { soloAceptar = false, si = "Sí", no = "No" }
       $("modal").hidden = true;
       $("modal-si").onclick = $("modal-no").onclick = null;
       document.removeEventListener("keydown", teclas, true);
+      if (antes?.isConnected && antes !== document.body) antes.focus?.();
       resolver(valor);
     };
     const teclas = (e) => {
