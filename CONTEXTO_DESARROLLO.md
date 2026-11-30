@@ -76,6 +76,18 @@ Ver `README.md` para la definición completa y el historial de decisiones.
   refresco. Las nuevas se comparan con `asignadas_vistas` (la primera vez nada
   es nuevo). Una tarea creada para otra persona ya no va al formulario propio.
   Proyectos de Nueva tarea y Modificar por orden alfabético (`por_nombre`).
+- rc.10 (30-11-2026): **Asignadas en la ventana** (`montarAsignadas`, como
+  Por completar y Estadísticas: `st.estad.tipo = "asig"`), con el botón tras
+  *Tareas*. **Cierre de la app al instalar**: con la app abierta y más
+  permisos que el instalador (sesión de Administrador, instalador abierto
+  desde las descargas del navegador), el desinstalador de Tauri que se ejecuta
+  antes de instalar («Desinstalar antes de instalar») daba «Permisos
+  insuficientes… Desinstalación anulada». `hooks.nsh` añade
+  `NSIS_HOOK_PREUNINSTALL` (taskkill y, si sigue abierta, Reintentar /
+  Cancelar) y en PREINSTALL comprueba también el .exe de la 4.x. Solo arregla
+  los desinstaladores de la rc.10 en adelante: el de la versión ya instalada es
+  el que se ejecuta. Al actualizar desde la app (`/UPDATE`) no se desinstala
+  antes, así que no pasaba.
 
 ## Estructura de la versión 3 (Python)
 Lo que sigue describe la app de Python (3.0 a 3.2.2). Ya no se publica, pero su

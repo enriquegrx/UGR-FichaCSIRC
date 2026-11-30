@@ -14,6 +14,8 @@ instalada aparece en el pie de la ventana.
 - El instalador ocupa unos **3 MB** y la aplicación **ya no lleva Python
   dentro**: adiós a los problemas de archivos bloqueados por Windows al
   instalar o actualizar.
+- Si al instalar FichaCSIRC sigue abierta y el instalador no puede cerrarla,
+  **te pide que la cierres y pulses Reintentar**, en vez de cancelarse.
 - Los cálculos son los mismos: se han comparado con los de la versión 3, día a
   día, con apuntes reales. Lo cuenta *Ayuda → Tecnología utilizada*.
 
@@ -130,10 +132,12 @@ instalada aparece en el pie de la ventana.
 - **Buscar en mis apuntes** del año (Ctrl+F).
 
 **Tareas asignadas**
-- Botón **📌 Asignadas**, junto a *Por completar*, con el número de tareas de
+- Botón **📌 Asignadas**, junto a *Tareas*, con el número de tareas de
   ProyectosTIC **asignadas a ti que no están cerradas**. Se pone en ámbar si
   te han asignado alguna desde la última vez que miraste.
-- La lista se **ordena pulsando la cabecera**: por % hecho, proyecto, fecha de
+- La lista se abre **en la propia ventana**, como *Por completar* y
+  *Estadísticas* (otra pulsación, o «Hoy», vuelve a la semana).
+- Se **ordena pulsando la cabecera**: por % hecho, proyecto, fecha de
   fin, prioridad, estado o la última modificación, y se acuerda del orden.
   Las que ya pasaron su fecha de fin salen en rojo; las nuevas, marcadas.
 - En cada una: **Fichar** (la pone en *Añadir apunte*), abrirla en
