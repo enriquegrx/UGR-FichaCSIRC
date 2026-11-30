@@ -335,8 +335,9 @@ La app recuerda la vista que dejaste.
   aplicar una plantilla o copiar un día. Antes te enseña un resumen y todo se
   deshace junto. En **«Te pasas»** salen los días con horas de más y los
   apuntes repetidos.
-- 📌 **Tareas asignadas** (botón 📌, con el número): las tareas de
-  ProyectosTIC asignadas a ti que no están cerradas. Pulsa una cabecera para
+- 📌 **Tareas asignadas** (botón 📌, junto a *Tareas*, con el número): las
+  tareas de ProyectosTIC asignadas a ti que no están cerradas, en la propia
+  ventana; otra pulsación vuelve a la semana. Pulsa una cabecera para
   ordenarlas (% hecho, proyecto, fecha de fin, prioridad…). **Fichar** la pone
   en *Añadir apunte*; ↗ la abre en ProyectosTIC; ☆ la hace favorita. Las que
   te han asignado desde la última vez salen marcadas como *nueva*.

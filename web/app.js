@@ -1597,11 +1597,12 @@ function pintarSelectorVista() {
   $("b-ant").title = st.vista === "mes" ? "Mes anterior (Ctrl+←)" : "Semana anterior (Ctrl+←)";
   $("b-sig").title = st.vista === "mes" ? "Mes siguiente (Ctrl+→)" : "Semana siguiente (Ctrl+→)";
   $("b-hoy").title = st.vista === "mes" ? "Volver al mes actual" : "Volver a la semana actual";
-  for (const [id, tipo] of [["b-estad", "estad"], ["b-pend", "pend"]]) {
+  for (const [id, tipo] of [["b-estad", "estad"], ["b-pend", "pend"], ["b-asig", "asig"]]) {
     $(id).classList.toggle("activo", st.estad?.tipo === tipo);
     $(id).setAttribute("aria-pressed", String(st.estad?.tipo === tipo));
   }
-  if (st.estad) {
+  if (st.estad?.tipo === "asig") $("b-hoy").title = "Volver a la semana de hoy";
+  else if (st.estad) {
     const anio = st.estad.tipo === "pend";
     $("b-ant").title = anio ? "Año anterior (Ctrl+←)" : "Periodo anterior (Ctrl+←)";
     $("b-sig").title = anio ? "Año siguiente (Ctrl+→)" : "Periodo siguiente (Ctrl+→)";
@@ -1643,6 +1644,26 @@ function entrarPendientes(opciones = null) {
     alTitulo: (t) => { $("titulo-semana").textContent = t; },
     alIrADia: irADiaSaliendo,
     alDatos: ponerContadorPendientes,
+  }) };
+  pintarSelectorVista();
+}
+
+// La pestaña "Asignadas" (la 4.0): tambien en el sitio de las fichas.
+function entrarAsignadas() {
+  if (st.estad?.tipo === "asig") return;
+  if (st.estad) salirEstadisticas();
+  document.body.classList.add("modo-estad");
+  $("estadisticas").hidden = false;
+  st.estad = { tipo: "asig", ...montarAsignadas($("estadisticas"), {
+    alTitulo: (t) => { $("titulo-semana").textContent = t; },
+    // Fichar: a la semana de hoy, con la tarea en Añadir apunte
+    alFichar: async () => {
+      salirEstadisticas();
+      if (st.vista !== "semana") { st.vista = "semana"; llamar("guardar_vista", "semana").catch(() => {}); }
+      st.lunes = st.hoyLunes;
+      pintarSelectorVista();
+      await cargarSemana({ marcarHoy: true });
+    },
   }) };
   pintarSelectorVista();
 }
@@ -2400,7 +2421,13 @@ $("b-estad").onclick = async () => {
   await cargarSemana();
 };
 // Por completar: igual (otra pulsacion, a las fichas)
-$("b-asig").onclick = () => dlgAsignadas();
+// Asignadas: igual
+$("b-asig").onclick = async () => {
+  if (st.estad?.tipo !== "asig") { entrarAsignadas(); return; }
+  salirEstadisticas();
+  pintarSelectorVista();
+  await cargarSemana();
+};
 $("b-pend").onclick = async () => {
   if (st.estad?.tipo !== "pend") { entrarPendientes(); return; }
   salirEstadisticas();

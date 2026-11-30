@@ -1244,6 +1244,23 @@
       ok(!/\bnull\b|undefined|NaN/.test(inf.replace(/<style>[\s\S]*?<\/style>/, "")), "el informe escribe null/undefined/NaN");
       $("b-estad").click();
       ok(await hasta(() => $("estadisticas").hidden && dias().length === 5), "no vuelve a las fichas desde Estadísticas");
+      // Asignadas: en el sitio de las fichas (no en una ventana), ordenable, y
+      // Fichar vuelve a la semana con la tarea en Añadir apunte
+      ok(!$("b-asig").hidden && $("b-asig").previousElementSibling.id === "b-tareas", "el botón 📌 no va tras Tareas");
+      $("b-asig").click();
+      ok(await hasta(() => !$("estadisticas").hidden && $("estadisticas").querySelectorAll(".tabla-asig tbody tr").length > 0),
+         "Asignadas no se abre en la ventana");
+      ok(!dlg() && $("b-asig").classList.contains("activo") && $("titulo-semana").textContent === "Tareas asignadas",
+         "Asignadas sale flotando o sin resaltar");
+      const cabFin = [...$("estadisticas").querySelectorAll(".tabla-asig th button")].find((x) => x.textContent.startsWith("Proyecto"));
+      cabFin.click();
+      ok(await hasta(() => /Proyecto ▲/.test($("estadisticas").querySelector(".tabla-asig thead").textContent)), "no ordena por proyecto");
+      const primera = $("estadisticas").querySelector(".tabla-asig tbody tr");
+      const idAsig = primera.querySelector(".asig-tarea span:last-child").textContent.match(/#(\d+)/)[1];
+      [...primera.querySelectorAll(".asig-acciones button")].find((x) => x.textContent === "Fichar").click();
+      ok(await hasta(() => $("estadisticas").hidden && dias().length === 5 && $("tarea").value.startsWith(idAsig)),
+         `Fichar no vuelve a la semana con la tarea: ${$("tarea").value}`);
+      ok(!$("b-asig").classList.contains("activo"), "el botón 📌 sigue resaltado fuera del panel");
       // Plantillas: guardar la semana y aplicarla
       dlgPlantillas();
       ok(await hasta(() => dlg()), "no abre Plantillas");

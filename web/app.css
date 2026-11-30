@@ -251,7 +251,8 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--prima
   .titulo-semana { order: 9; flex-basis: 100%; flex-wrap: nowrap; overflow: hidden; }
   .titulo-semana strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   /* el primero de los de la derecha se lleva el hueco: «Tareas» si se ve */
-  #b-tareas:not([hidden]), #b-tareas[hidden] + #b-pend { margin-left: auto; }
+  #b-tareas:not([hidden]), #b-tareas[hidden] + #b-asig:not([hidden]),
+  #b-tareas[hidden] + #b-asig[hidden] + #b-pend { margin-left: auto; }
   /* (el globo del aviso, en esta misma anchura, mas abajo: junto a sus reglas) */
 }
 .total { color: var(--tenue); font-variant-numeric: tabular-nums; }
@@ -893,7 +894,7 @@ body.modo-estad #total-semana, body.modo-estad #tt-semana, body.modo-estad #esta
             border: 1px solid color-mix(in srgb, var(--aviso) 45%, var(--panel)); }
 .chip-dia:hover { border-color: var(--aviso); background: color-mix(in srgb, var(--aviso) 12%, var(--panel)); }
 .chip-dia b { font-weight: 600; }
-#b-estad.activo, #b-pend.activo { background: var(--seleccion); border-color: var(--primario); color: var(--primario); font-weight: 600; }
+#b-estad.activo, #b-pend.activo, #b-asig.activo { background: var(--seleccion); border-color: var(--primario); color: var(--primario); font-weight: 600; }
 
 /* ---- por completar: los dias sin imputar del año, para rellenarlos en bloque ---- */
 #b-pend .n-pend { display: inline-block; min-width: 20px; margin-left: 2px; padding: 0 6px; border-radius: 999px;
@@ -908,7 +909,8 @@ body.modo-estad #total-semana, body.modo-estad #tt-semana, body.modo-estad #esta
                   background: var(--barra-fondo); color: var(--texto); font-variant-numeric: tabular-nums; }
 #b-asig .n-asig:empty { display: none; }
 #b-asig.con-nuevas .n-asig { background: var(--aviso); color: #fff; }
-.asig-lista { max-height: 60vh; overflow: auto; }
+.asig-lista { overflow-x: auto; margin-top: 10px; }
+.asig-cifras { font-size: 13px; }
 .tabla-asig th { position: sticky; top: 0; background: var(--panel); text-align: left; white-space: nowrap;
                  padding: 4px 8px; border-bottom: 1px solid var(--borde); z-index: 1; }
 .tabla-asig th button.orden { background: none; border: none; padding: 0; font: inherit; font-weight: 600;

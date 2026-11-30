@@ -1425,13 +1425,19 @@ function compararAsignadas(campo, asc) {
   };
 }
 
-async function dlgAsignadas() {
-  const d = dialogo({ titulo: "📌 Tareas asignadas", ancho: 1000, botones: [
-    { texto: "Actualizar", izquierda: true, id: "act", accion: () => cargar() },
-    { texto: "Cerrar", clase: "primario", accion: (dd) => dd.cerrar() }] });
-  const info = el("p", { class: "nota tenue", text: "Mirando en ProyectosTIC…" });
+// La pestaña "Asignadas", en el sitio de las fichas como Por completar y
+// Estadisticas: {mover(n), cargar()}. Las flechas no tienen periodo que mover.
+// alFichar(t): sale del panel y pone la tarea en Añadir apunte.
+function montarAsignadas(cont, { alTitulo = () => {}, alFichar = async () => {} } = {}) {
+  const info = el("span", { class: "tenue asig-cifras", text: "Mirando en ProyectosTIC…" });
+  const bAct = el("button", { text: "⟳ Actualizar", title: "Volver a mirar en ProyectosTIC", onclick: () => cargar() });
   const caja = el("div", { class: "asig-lista" });
-  d.cuerpo.append(info, caja);
+  cont.replaceChildren(
+    el("div", { class: "cabeza-seccion" },
+      el("div", { class: "fila pend-cabeza" },
+        el("h2", { text: "📌 Tareas asignadas" }), info, el("span", { class: "pend-hueco" }), bAct)),
+    caja);
+  alTitulo("Tareas asignadas");
   let r = null, orden = { campo: "fin", asc: true };
   const hoy = hoyIso();
   const fecha = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "—");
@@ -1440,7 +1446,7 @@ async function dlgAsignadas() {
   const esFavorita = (t) => (st.favLista || []).some((f) => Number(f.id) === Number(t.id));
 
   const fichar = async (t) => {
-    d.cerrar();
+    await alFichar(t);
     if (!textoDeTarea(t.id)) ponerTareas(await llamar("elegir_tareas", [{ id: t.id, nombre: t.nombre }], false));
     await usarTareaEnFormulario({ id: t.id, nombre: t.nombre });
     estado(`«${corto(t.nombre, 50)}» en Añadir apunte: solo faltan las horas.`);
@@ -1504,15 +1510,18 @@ async function dlgAsignadas() {
       el("thead", {}, el("tr", {}, ...cab, el("th", {}))), el("tbody", {}, ...filas)));
   }
 
+  let seq = 0;
   async function cargar() {
-    d.botones.act.disabled = true;
+    const mio = ++seq;
+    bAct.disabled = true;
     try {
       const rr = await llamar("tareas_asignadas");
-      if (rr.error) { info.textContent = rr.error; info.className = "nota ambar"; return; }
+      if (mio !== seq || !cont.isConnected) return;
+      if (rr.error) { info.textContent = rr.error; info.className = "ambar asig-cifras"; return; }
       r = rr;
       orden = r.orden || orden;
       const n = r.tareas.length;
-      info.className = "nota tenue";
+      info.className = "tenue asig-cifras";
       info.textContent = [`${n} ${n === 1 ? "tarea asignada" : "tareas asignadas"} a ti sin cerrar`,
         r.nuevas ? `${r.nuevas} ${r.nuevas === 1 ? "nueva" : "nuevas"} desde la última vez` : "",
         r.ocultas ? `${r.ocultas} más en proyectos ocultos (Herramientas > Proyectos visibles)` : ""]
@@ -1523,12 +1532,14 @@ async function dlgAsignadas() {
       ponerContadorAsignadas({ ...r, nuevas: 0 });
     } catch (e) {
       info.textContent = `No se pudo leer ProyectosTIC: ${e?.message || e}`;
-      info.className = "nota ambar";
+      info.className = "ambar asig-cifras";
     } finally {
-      d.botones.act.disabled = false;
+      if (mio === seq) bAct.disabled = false;
     }
   }
-  await cargar();
+  function mover() { estado("Aquí no hay fechas que mover: «Hoy» vuelve a la semana."); }
+  cargar();
+  return { mover, cargar };
 }
 
 // ================================================================ Jornada (4.0)
