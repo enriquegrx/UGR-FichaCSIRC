@@ -1397,6 +1397,31 @@ async function dlgDiagnostico() {
 // ================================================================ bandeja del sistema
 
 // Icono junto al reloj (cerrar = esconder) e iniciar con Windows escondida.
+// ================================================================ Jornada (4.0)
+
+// Herramientas > Jornada y permisos: la jornada, el desayuno, lo que cuenta un
+// dia de permiso (cada temporada lo suyo) y la regla del permiso por horas,
+// sin pasar por todo el asistente. Para cuando se cambia de servicio.
+async function dlgJornada() {
+  const d = await llamar("jornada_cargar");
+  if (d.error) return avisar("Jornada y permisos", d.error);
+  const f = formularioJornada(d);
+  const dd = dialogo({ titulo: "Jornada y permisos", ancho: 640, botones: [cancelarBoton,
+    { texto: "Guardar", clase: "primario", accion: async (x) => {
+      const r = await llamar("jornada_guardar", d);
+      if (r.error) { await avisar("Revisa la jornada", r.error); return; }
+      x.cerrar();
+      estado("Jornada guardada: la semana y lo que falta ya cuentan con ella.");
+      await repintarLocal();
+      if (st.estad) st.estad.cargar();
+    } }] });
+  dd.cuerpo.append(
+    nota("Solo en este equipo: no cambia tu jornada en ProyectosTIC ni en el portal de personal. "
+         + "Si cambias de servicio u horario, cámbiala aquí."),
+    ...f.nodos);
+  f.foco();
+}
+
 async function dlgBandeja() {
   const e = await llamar("bandeja_estado");
   if (!e.soportada) {

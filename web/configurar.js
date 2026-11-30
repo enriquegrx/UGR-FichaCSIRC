@@ -120,43 +120,14 @@ async function vConexion() {
 }
 
 function pJornada() {
-  const d = W.d;
-  const jor = entrada(d.jornada, { class: "horas", inputmode: "decimal" });
-  const tdes = el("input", { type: "checkbox", checked: d.desayuno_si });
-  const des = entrada(d.desayuno, { class: "horas", inputmode: "decimal" });
-  const vivo = el("p", { class: "nota azul" });
-  const tver = el("input", { type: "checkbox", checked: d.verano_si });
-  const ver = entrada(d.verano, { class: "horas", inputmode: "decimal" });
-  const vini = entrada(d.verano_inicio, { class: "horas", placeholder: "DD/MM" });
-  const vfin = entrada(d.verano_fin, { class: "horas", placeholder: "DD/MM" });
-  let seq = 0;
-  const recalcular = async () => {
-    Object.assign(d, { jornada: jor.value, desayuno_si: tdes.checked, desayuno: des.value,
-      verano_si: tver.checked, verano: ver.value, verano_inicio: vini.value, verano_fin: vfin.value });
-    des.disabled = !tdes.checked;
-    for (const c of [ver, vini, vfin]) c.disabled = !tver.checked;
-    const mio = ++seq;
-    const r = await llamar("cfg_validar_jornada", d);
-    if (mio !== seq) return;
-    vivo.textContent = r.error || r.texto;
-    vivo.className = `nota ${r.error ? "ambar" : "azul"}`;
-  };
-  for (const c of [jor, des, ver, vini, vfin]) c.addEventListener("input", recalcular);
-  for (const c of [tdes, tver]) c.addEventListener("change", recalcular);
+  const f = formularioJornada(W.d);
   poner(
     tituloLocal("Tu jornada (lunes a viernes)"),
     el("p", { class: "tenue pequeno", text: "Sirve para calcular lo que te falta cada día. No cambia tu "
-      + "jornada en ProyectosTIC ni en el portal de personal." }),
-    fila("Horas por día", jor, "tu jornada OFICIAL, p. ej. 7"),
-    el("label", { class: "check bloque" }, tdes, " Descontar desayuno (no se ficha)"),
-    fila("Desayuno (horas)", des, "p. ej. 0,5"),
-    vivo,
-    el("label", { class: "check bloque separado" }, tver, " Tengo horario de verano distinto"),
-    fila("Horas por día (verano)", ver, "puedes poner medias horas, p. ej. 4,5"),
-    fila("Inicio del verano", vini, "DD/MM"),
-    fila("Fin del verano", vfin, "DD/MM"));
-  recalcular();
-  jor.focus();
+      + "jornada en ProyectosTIC ni en el portal de personal."
+      + (W.d.jornada_ampliada ? " Luego se cambia en Herramientas > Jornada y permisos." : "") }),
+    ...f.nodos);
+  f.foco();
 }
 
 async function vJornada() {
@@ -272,7 +243,10 @@ function pResumen() {
     ["OpenProject", d.url],
     ["API key", d.key ? "nueva (se guardará)" : (W.ini.hay_key ? "la guardada" : "—")],
     ["Jornada", `${d.jornada} h/día${d.desayuno_si ? ` (fichas ${(parseFloat(String(d.jornada).replace(",", ".")) - parseFloat(String(d.desayuno).replace(",", "."))).toString().replace(".", ",")} h: ${d.desayuno} h de desayuno)` : ""}`],
-    ["Horario de verano", d.verano_si ? `${d.verano} h/día, del ${d.verano_inicio} al ${d.verano_fin}` : "No"],
+    ["Horario de verano", d.verano_si ? `${d.verano} h/día${d.desayuno_ver_si ? ` (${d.desayuno_ver} h de desayuno)` : ""}, del ${d.verano_inicio} al ${d.verano_fin}` : "No"],
+    d.jornada_ampliada ? ["Día de permiso", `${d.permiso_dia} h${d.verano_si ? ` (verano: ${d.permiso_dia_ver} h)` : ""}`] : null,
+    d.jornada_ampliada && (d.desayuno_si || (d.verano_si && d.desayuno_ver_si))
+      ? ["Permiso por horas", d.permiso_parcial === "oficial" ? "de la jornada oficial (con desayuno)" : "de lo que fichas (sin desayuno)"] : null,
     ["Actividad por defecto", d.actividad],
     ["Tareas favoritas", String(d.favoritos.length)],
     ["PIN de acceso", W.ini.hay_pin ? "el que ya tienes" : (d.pin_si ? "sí (se pedirá al abrir)" : "no")],
@@ -288,7 +262,7 @@ function pResumen() {
   poner(
     el("h2", { text: "Resumen" }),
     el("table", { class: "tabla-dlg" }, el("tbody", {},
-      ...lineas.map(([k, v]) => el("tr", {}, el("td", { class: "tenue", text: k }), el("td", { text: v }))))),
+      ...lineas.filter(Boolean).map(([k, v]) => el("tr", {}, el("td", { class: "tenue", text: k }), el("td", { text: v }))))),
     el("ul", { class: "favs-resumen" },
       ...d.favoritos.slice(0, MAX).map((f) => el("li", { text: `${f.id}  ${f.nombre}` })),
       d.favoritos.length > MAX ? el("li", { class: "tenue", text: `… y ${d.favoritos.length - MAX} más` }) : null),
@@ -371,6 +345,12 @@ async function arrancarAsistente() {
           desayuno: ini.desayuno, verano_si: ini.verano_si, verano: ini.verano,
           verano_inicio: ini.verano_inicio, verano_fin: ini.verano_fin,
           actividad: ini.actividad, favoritos: ini.favoritos };
+  // la 4.0: desayuno de verano, dia de permiso por temporada y regla del permiso por horas
+  if (ini.jornada_ampliada) {
+    for (const k of ["jornada_ampliada", "desayuno_ver_si", "desayuno_ver", "permiso_dia", "permiso_dia_ver", "permiso_parcial"]) {
+      W.d[k] = ini[k];
+    }
+  }
   mostrar();
 }
 

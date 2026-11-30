@@ -424,6 +424,7 @@ const MENUS = {
     { texto: "Proyectos visibles…", accion: () => dlgProyectosVisibles() },
     { texto: "Importar festivos…", accion: dlgFestivos },
     { texto: "Vacaciones y teletrabajo…", accion: dlgAjustesDias },
+    st.ini?.jornada_ampliada ? { texto: "Jornada y permisos…", accion: dlgJornada } : null,
     { texto: "Permisos (horas)…", accion: dlgPermisos },
     { texto: "Integraciones (INARI)…", accion: dlgInari },
     { texto: "Aviso diario de fichaje…", accion: dlgRecordatorio },
@@ -437,7 +438,7 @@ const MENUS = {
     } }] : []),
     "-",
     { texto: "Configuración (asistente)…", accion: () => { location.href = "configurar.html"; } },
-  ],
+  ].filter(Boolean),
   ayuda: () => [
     { texto: "Atajos de teclado", accion: dlgAtajos },
     { texto: "Novedades (qué hay de nuevo)", accion: dlgNovedades },

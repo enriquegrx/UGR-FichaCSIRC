@@ -985,14 +985,14 @@ mod tests {
         let ap = |fecha: &str, horas: f64, actividad: &str| Apunte {
             fecha: fecha.into(), horas, actividad: actividad.into(), ..Default::default()
         };
-        let cfg = Cfg(json!({"jornada_invierno": 6.5, "desayuno": 0.5, "tiene_verano": false, "teletrabajo": ["2026-11-17"],
+        let cfg = Cfg(json!({"jornada_invierno": 6.5, "desayuno": 0.5, "permiso_parcial": "oficial", "tiene_verano": false, "teletrabajo": ["2026-11-17"],
                              "permisos_tipos": [{"id": "ap", "nombre": "Asuntos propios", "actividad": "Permiso"}]})
             .as_object().unwrap().clone());
         let reglas = Reglas::desde(&cfg);
         let jueves = NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
         let d = |n: u32| NaiveDate::from_ymd_opt(2026, 11, n).unwrap();
         // lunes completo, martes de teletrabajo sin nada aqui, miercoles con
-        // un permiso imputado (suma el desayuno), jueves sin nada
+        // un permiso imputado (con «jornada oficial» suma el desayuno), jueves sin nada
         let aps = vec![ap("2026-11-16", 6.5, "Soporte"), ap("2026-11-18", 6.5, "Permiso")];
         assert_eq!(pendientes_semana(&reglas, &aps, jueves, true), vec![(d(18), 6.5, 7.0), (d(19), 0.0, 6.5)]);
         // sin INARI el teletrabajo se ficha aqui

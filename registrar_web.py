@@ -3536,6 +3536,15 @@ class Api:
             return {"error": _motivo_conexion(e)}
         return {"tareas": [{"id": int(w["id"]), "nombre": w.get("subject", "?")} for w in elems]}
 
+    # Herramientas > Jornada y permisos es de la 4.0 (desayuno de verano, dia
+    # de permiso por temporada y regla del permiso por horas): la 3.x no lo
+    # ofrece en el menu (no manda "jornada_ampliada"); si llegara, lo dice.
+    def jornada_cargar(self):
+        return {"error": "Esto es de la versión 4.0. Aquí se cambia en Herramientas > Configuración (asistente)."}
+
+    def jornada_guardar(self, d):
+        return self.jornada_cargar()
+
     def cfg_validar_jornada(self, d):
         """Mismas reglas que el asistente Tkinter. Devuelve {'error'} o el texto
         en vivo de cuanto se ficha."""

@@ -146,7 +146,14 @@ pub struct Reglas {
     guardias: HashSet<String>,
     teletrabajo: HashSet<String>,
     desayuno: f64,
+    desayuno_ver: f64,
     horas_dia_permiso: f64,
+    horas_dia_permiso_ver: f64,
+    /// Regla del permiso por horas (medico, deber inexcusable...): true = se
+    /// descuenta de la jornada OFICIAL (con desayuno), marcado en el dia o
+    /// imputado; false (por defecto) = de lo que se ficha. Cada servicio lo
+    /// cuenta a su manera: se elige en la configuracion (Jornada).
+    permiso_oficial: bool,
     pub tipos: Vec<TipoPermiso>,
     tareas_local: Map<String, Value>,
     pub comentario_guardia: String,
@@ -216,6 +223,10 @@ impl Reglas {
                 (iso.clone(), ps)
             })
             .collect();
+        let horas_dia_permiso = cfg
+            .horas("horas_dia_permiso")
+            .filter(|h| *h > 0.0)
+            .unwrap_or_else(|| redondear(jornada_inv + desayuno, 2));
         Reglas {
             jornada_inv,
             jornada_ver: cfg.horas("jornada_verano").unwrap_or(jornada_inv),
@@ -227,10 +238,12 @@ impl Reglas {
             guardias: conjunto(cfg, "guardias"),
             teletrabajo: conjunto(cfg, "teletrabajo"),
             desayuno,
-            horas_dia_permiso: cfg
-                .horas("horas_dia_permiso")
-                .filter(|h| *h > 0.0)
-                .unwrap_or_else(|| redondear(jornada_inv + desayuno, 2)),
+            desayuno_ver: cfg.horas("desayuno_verano").unwrap_or(0.0),
+            horas_dia_permiso,
+            // sin configurar, un dia de permiso en verano vale lo mismo que en
+            // invierno (como antes de poder elegirlo)
+            horas_dia_permiso_ver: cfg.horas("horas_dia_permiso_verano").filter(|h| *h > 0.0).unwrap_or(horas_dia_permiso),
+            permiso_oficial: cfg.texto("permiso_parcial") == "oficial",
             tipos,
             tareas_local: cfg.objeto("tareas_local"),
             comentario_guardia: if cfg.0.contains_key("comentario_guardia") {
@@ -244,9 +257,15 @@ impl Reglas {
         }
     }
 
-    /// Lo que vale un dia completo de permiso: la jornada OFICIAL.
-    pub fn horas_dia_permiso(&self) -> f64 {
-        self.horas_dia_permiso
+    /// Lo que vale un dia completo de permiso ese dia (en verano puede ser
+    /// otro valor): por defecto, la jornada OFICIAL.
+    pub fn horas_dia_permiso_de(&self, d: NaiveDate) -> f64 {
+        if self.es_verano(d) { self.horas_dia_permiso_ver } else { self.horas_dia_permiso }
+    }
+
+    /// Desayuno que no se ficha ese dia (el de verano puede ser otro, o nada).
+    pub fn desayuno_de(&self, d: NaiveDate) -> f64 {
+        if self.es_verano(d) { self.desayuno_ver } else { self.desayuno }
     }
 
     pub fn es_verano(&self, d: NaiveDate) -> bool {
@@ -301,13 +320,17 @@ impl Reglas {
         (0..5).filter(|i| self.es_teletrabajo(&(lunes + chrono::Duration::days(*i)).to_string())).count()
     }
 
-    /// Jornada objetivo: 0 si no laborable; si no, la jornada menos los permisos.
+    /// Jornada objetivo: 0 si no laborable; si no, la jornada menos los
+    /// permisos. Con la regla «jornada oficial», un permiso se descuenta de la
+    /// jornada con desayuno.
     pub fn objetivo_de(&self, d: NaiveDate) -> f64 {
         let iso = d.to_string();
         if self.es_no_laborable(&iso) {
             return 0.0;
         }
-        redondear(self.jornada_de(d) - self.horas_permiso(&iso), 2).max(0.0)
+        let h = self.horas_permiso(&iso);
+        let base = if h > 0.0 && self.permiso_oficial { self.jornada_de(d) + self.desayuno_de(d) } else { self.jornada_de(d) };
+        redondear(base - h, 2).max(0.0)
     }
 
     /// Nombres (en minusculas) de las actividades enlazadas a algun permiso.
@@ -320,14 +343,16 @@ impl Reglas {
         apuntes.iter().filter(|a| acts.contains(&a.actividad.trim().to_lowercase())).map(|a| a.horas).sum()
     }
 
-    /// Un dia entero de permiso imputado (horas de actividad de permiso >= la
-    /// jornada oficial): ni falta ni sobra, tambien en verano.
-    fn es_dia_permiso_pt(&self, h_permiso_pt: f64) -> bool {
-        h_permiso_pt > 0.0 && h_permiso_pt >= self.horas_dia_permiso - 0.01
+    /// Un dia entero de permiso imputado (horas de actividad de permiso >= lo
+    /// que vale un dia de permiso): ni falta ni sobra, tambien en verano.
+    fn es_dia_permiso_pt(&self, d: NaiveDate, h_permiso_pt: f64) -> bool {
+        h_permiso_pt > 0.0 && h_permiso_pt >= self.horas_dia_permiso_de(d) - 0.01
     }
 
-    /// Objetivo contando los permisos IMPUTADOS como actividad: van en jornada
-    /// oficial, asi que ese dia el objetivo suma el desayuno (no en verano).
+    /// Objetivo contando los permisos IMPUTADOS como actividad. Con la regla
+    /// «jornada oficial» ese dia el objetivo suma el desayuno de la temporada
+    /// (si ya hay un permiso marcado en el dia, objetivo_de ya lo sumo); con
+    /// «lo que fichas», el de siempre.
     /// Un dia entero de permiso imputado tiene de objetivo lo registrado (como
     /// minimo el de siempre): asi la tarjeta, Por completar, las estadisticas
     /// y los totales lo cuentan igual, sin falta ni exceso (en verano, 7 h de
@@ -341,14 +366,12 @@ impl Reglas {
         if obj == 0.0 {
             return obj;
         }
-        if self.es_dia_permiso_pt(Self::horas_permiso_pt(ap, acts)) {
+        if self.es_dia_permiso_pt(d, Self::horas_permiso_pt(ap, acts)) {
             return obj.max(horas_dia(ap));
         }
-        if self.es_verano(d) {
-            return obj;
-        }
-        if ap.iter().any(|a| acts.contains(&a.actividad.trim().to_lowercase())) {
-            return redondear(obj + self.desayuno, 2);
+        if self.permiso_oficial && self.horas_permiso(&d.to_string()) == 0.0
+            && ap.iter().any(|a| acts.contains(&a.actividad.trim().to_lowercase())) {
+            return redondear(obj + self.desayuno_de(d), 2);
         }
         obj
     }
@@ -372,7 +395,7 @@ impl Reglas {
         let h_permiso = if nolab { 0.0 } else { self.horas_permiso(&iso) };
         let es_act_permiso = |a: &Apunte| acts.contains(&a.actividad.trim().to_lowercase());
         let h_permiso_pt = Self::horas_permiso_pt(lista, acts);
-        let dia_permiso_pt = self.es_dia_permiso_pt(h_permiso_pt);
+        let dia_permiso_pt = self.es_dia_permiso_pt(d, h_permiso_pt);
         // imputado en ProyectosTIC (no solo marcado aqui)
         let (wp_guardia, wp_tele, wp_permiso) = (self.wp_de("guardia"), self.wp_de("teletrabajo"), self.wp_de("permiso"));
         let en = |wp: &str, a: &Apunte| !wp.is_empty() && a.wp_id == wp;
@@ -509,10 +532,67 @@ mod tests {
         let p = e(Some(&[ap(7.0, "Asuntos propios")]));
         assert_eq!(p["estado"], "permiso");
         assert_eq!(p["falta"], 0.0);
-        // 2 h de permiso imputado: objetivo con desayuno (7), faltan 5
+        // 2 h de permiso imputado, regla «lo que fichas» (por defecto): el
+        // objetivo de siempre (6,5), faltan 4,5
         let parcial = e(Some(&[ap(2.0, "Asuntos propios")]));
-        assert_eq!(parcial["obj"], 7.0);
-        assert_eq!(parcial["falta"], 5.0);
+        assert_eq!(parcial["obj"], 6.5);
+        assert_eq!(parcial["falta"], 4.5);
+    }
+
+    /// La regla del permiso por horas vale igual marcado en el dia que
+    /// imputado: con «jornada oficial» los dos suman el desayuno.
+    #[test]
+    fn regla_del_permiso_parcial() {
+        let base = json!({"jornada_invierno": 6.5, "desayuno": 0.5,
+                          "permisos_tipos": [{"id": "ap", "nombre": "Asuntos", "actividad": "Asuntos propios"}]});
+        let con = |regla: &str, extra: Value| {
+            let mut c = base.clone();
+            c["permiso_parcial"] = json!(regla);
+            for (k, v) in extra.as_object().unwrap() { c[k] = v.clone(); }
+            reglas(c)
+        };
+        let nov = dia("2026-11-11");
+        let marcado = json!({"permisos": {"2026-11-11": [{"tipo": "ap", "horas": 2}]}});
+        // marcado en el dia
+        assert_eq!(con("fichada", marcado.clone()).objetivo_de(nov), 4.5);
+        assert_eq!(con("oficial", marcado.clone()).objetivo_de(nov), 5.0);
+        // imputado: 2 h de permiso + lo que falte
+        for (regla, obj) in [("fichada", 6.5), ("oficial", 7.0)] {
+            let r = con(regla, json!({}));
+            let acts = r.actividades_de_permiso();
+            assert_eq!(r.objetivo_dia(nov, Some(&[ap(2.0, "Asuntos propios")]), &acts), obj);
+        }
+        // marcado y ademas imputado con «oficial»: el desayuno una sola vez
+        let r = con("oficial", marcado);
+        let acts = r.actividades_de_permiso();
+        assert_eq!(r.objetivo_dia(nov, Some(&[ap(1.0, "Asuntos propios")]), &acts), 5.0);
+        // un dia entero marcado no deja el objetivo en negativo con ninguna regla
+        let entero = json!({"permisos": {"2026-11-11": [{"tipo": "ap", "horas": 7}]}});
+        assert_eq!(con("fichada", entero.clone()).objetivo_de(nov), 0.0);
+        assert_eq!(con("oficial", entero).objetivo_de(nov), 0.0);
+    }
+
+    /// Desayuno y dia de permiso de verano, cada uno el suyo; sin configurar,
+    /// como antes (verano sin desayuno, dia de permiso = el de invierno).
+    #[test]
+    fn desayuno_y_dia_de_permiso_de_verano() {
+        let julio = dia("2026-07-15");
+        let antes = reglas(json!({"jornada_invierno": 6.5, "jornada_verano": 5, "desayuno": 0.5}));
+        assert_eq!(antes.desayuno_de(julio), 0.0);
+        assert_eq!(antes.horas_dia_permiso_de(julio), 7.0);
+        let r = reglas(json!({"jornada_invierno": 6.5, "jornada_verano": 4.75, "desayuno": 0.5,
+                              "desayuno_verano": 0.25, "horas_dia_permiso_verano": 5, "permiso_parcial": "oficial",
+                              "permisos_tipos": [{"id": "ap", "nombre": "Asuntos", "actividad": "Asuntos propios"}],
+                              "permisos": {"2026-07-14": [{"tipo": "ap", "horas": 1}]}}));
+        assert_eq!(r.desayuno_de(julio), 0.25);
+        assert_eq!(r.horas_dia_permiso_de(julio), 5.0);
+        assert_eq!(r.horas_dia_permiso_de(dia("2026-11-11")), 7.0);
+        // 1 h marcada en verano con «oficial»: 4,75 + 0,25 − 1
+        assert_eq!(r.objetivo_de(dia("2026-07-14")), 4.0);
+        // 5 h de asuntos propios imputadas en verano = dia completo
+        let acts = r.actividades_de_permiso();
+        let t = r.estado_dia(julio, Some(&[ap(5.0, "Asuntos propios")]), dia("2026-07-20"), &acts);
+        assert_eq!(t["estado"], "permiso");
     }
 
     /// ProyectosTIC guarda minutos: un permiso de 1:20 deja el objetivo en
@@ -540,7 +620,7 @@ mod tests {
         assert_eq!(r.objetivo_dia(julio, Some(&[ap(7.0, "Asuntos propios"), ap(1.0, "soporte")]), &acts), 8.0);
         // un rato de permiso en verano: el objetivo de siempre (sin desayuno)
         assert_eq!(r.objetivo_dia(julio, Some(&[ap(2.0, "Asuntos propios")]), &acts), 5.0);
-        // en invierno, lo de antes: 6,5 + desayuno
+        // en invierno, un dia entero: 7 (lo registrado)
         assert_eq!(r.objetivo_dia(dia("2026-11-11"), Some(&[ap(7.0, "Asuntos propios")]), &acts), 7.0);
         let t = r.estado_dia(julio, Some(&[ap(7.0, "Asuntos propios")]), dia("2026-07-20"), &acts);
         assert_eq!((t["estado"].as_str(), t["obj"].as_f64(), t["exceso"].as_f64()), (Some("permiso"), Some(7.0), Some(0.0)));

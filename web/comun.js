@@ -196,6 +196,96 @@ async function desbloquear() {
   });
 }
 
+// ---------------------------------------------------------------- jornada
+
+// El formulario de la jornada. Lo usan el asistente (paso Jornada) y, en la
+// 4.0, Herramientas > Jornada y permisos (para cuando se cambia de servicio o
+// de horario). Con d.jornada_ampliada (la 4.0) lleva tambien el desayuno de
+// verano, lo que cuenta un dia de permiso en cada temporada y la regla del
+// permiso por horas, que cada servicio cuenta a su manera; sin el (la 3.x),
+// lo de siempre. Va rellenando d; devuelve {nodos, foco}.
+function formularioJornada(d) {
+  const amp = !!d.jornada_ampliada;
+  const num = (v, props = {}) => {
+    const i = el("input", { class: "horas", inputmode: "decimal", ...props });
+    i.value = v ?? "";
+    return i;
+  };
+  const marca = (v) => el("input", { type: "checkbox", checked: !!v });
+  const linea = (etiqueta, control, ayuda) => el("div", { class: "campo-asistente" },
+    el("label", { text: etiqueta }), control, ayuda ? el("span", { class: "tenue", text: ayuda }) : null);
+  const jor = num(d.jornada), tdes = marca(d.desayuno_si), des = num(d.desayuno);
+  const tver = marca(d.verano_si), ver = num(d.verano);
+  const vini = num(d.verano_inicio, { inputmode: "text", placeholder: "DD/MM" });
+  const vfin = num(d.verano_fin, { inputmode: "text", placeholder: "DD/MM" });
+  const tdesv = marca(d.desayuno_ver_si), desv = num(d.desayuno_ver);
+  const pdia = num(d.permiso_dia), pdiav = num(d.permiso_dia_ver);
+  const rFichada = el("input", { type: "radio", name: "permiso-parcial", checked: d.permiso_parcial !== "oficial" });
+  const rOficial = el("input", { type: "radio", name: "permiso-parcial", checked: d.permiso_parcial === "oficial" });
+  const parcial = el("fieldset", { class: "grupo-permiso" },
+    el("legend", { text: "Un permiso por horas (médico, deber inexcusable…) se descuenta de:" }),
+    el("label", { class: "check bloque" }, rFichada, " lo que fichas (sin desayuno)"),
+    el("label", { class: "check bloque" }, rOficial, " la jornada oficial (con desayuno)"),
+    el("p", { class: "tenue pequeno", text: "Cada servicio lo cuenta a su manera; si no lo sabes, pregunta en el tuyo." }));
+  // lo que cuenta un dia de permiso sigue a la jornada mientras valga lo
+  // mismo y nadie lo cambie a mano (antes que recalcular, que lo lee)
+  const sigue = (dia, jornada) => {
+    let junto = dia.value === jornada.value;
+    dia.addEventListener("input", () => { junto = dia.value === jornada.value; });
+    jornada.addEventListener("input", () => { if (junto) dia.value = jornada.value; });
+  };
+  if (amp) { sigue(pdia, jor); sigue(pdiav, ver); }
+  const vivo = el("p", { class: "nota azul", style: "white-space: pre-line" });
+  let seq = 0;
+  const recalcular = async () => {
+    Object.assign(d, { jornada: jor.value, desayuno_si: tdes.checked, desayuno: des.value,
+      verano_si: tver.checked, verano: ver.value, verano_inicio: vini.value, verano_fin: vfin.value });
+    if (amp) {
+      Object.assign(d, { desayuno_ver_si: tdesv.checked, desayuno_ver: desv.value, permiso_dia: pdia.value,
+        permiso_dia_ver: pdiav.value, permiso_parcial: rOficial.checked ? "oficial" : "fichada" });
+    }
+    des.disabled = !tdes.checked;
+    for (const c of [ver, vini, vfin, tdesv, pdiav]) c.disabled = !tver.checked;
+    desv.disabled = !tver.checked || !tdesv.checked;
+    // sin desayuno las dos reglas dan lo mismo: no se pregunta
+    parcial.hidden = !(tdes.checked || (tver.checked && tdesv.checked));
+    const mio = ++seq;
+    const r = await llamar("cfg_validar_jornada", d);
+    if (mio !== seq) return;
+    vivo.textContent = r.error || r.texto;
+    vivo.className = `nota ${r.error ? "ambar" : "azul"}`;
+  };
+  for (const c of [jor, des, ver, vini, vfin, desv, pdia, pdiav]) c.addEventListener("input", recalcular);
+  for (const c of [tdes, tver, tdesv, rFichada, rOficial]) c.addEventListener("change", recalcular);
+  const nodos = amp ? [
+    el("h4", { text: "Jornada normal" }),
+    linea("Horas por día", jor, "tu jornada OFICIAL, p. ej. 7"),
+    el("label", { class: "check bloque" }, tdes, " Descontar desayuno (no se ficha)"),
+    linea("Desayuno (horas)", des, "p. ej. 0,5"),
+    linea("Un día de permiso cuenta", pdia, "lo que gasta del cupo un día entero (asuntos propios…), p. ej. 7"),
+    el("h4", {}, el("label", { class: "check" }, tver, " Tengo horario de verano distinto")),
+    linea("Horas por día (verano)", ver, "tu jornada OFICIAL de verano, p. ej. 5"),
+    el("label", { class: "check bloque" }, tdesv, " Descontar desayuno también en verano"),
+    linea("Desayuno en verano (horas)", desv, "p. ej. 0,5"),
+    linea("Un día de permiso cuenta", pdiav, "en verano; en unos servicios es la jornada de verano, en otros la normal"),
+    linea("Inicio del verano", vini, "DD/MM"),
+    linea("Fin del verano", vfin, "DD/MM"),
+    parcial,
+    vivo,
+  ] : [
+    linea("Horas por día", jor, "tu jornada OFICIAL, p. ej. 7"),
+    el("label", { class: "check bloque" }, tdes, " Descontar desayuno (no se ficha)"),
+    linea("Desayuno (horas)", des, "p. ej. 0,5"),
+    vivo,
+    el("label", { class: "check bloque separado" }, tver, " Tengo horario de verano distinto"),
+    linea("Horas por día (verano)", ver, "puedes poner medias horas, p. ej. 4,5"),
+    linea("Inicio del verano", vini, "DD/MM"),
+    linea("Fin del verano", vfin, "DD/MM"),
+  ];
+  recalcular();
+  return { nodos, foco: () => jor.focus() };
+}
+
 // Sin el menu contextual del navegador (no es una web), salvo en los campos.
 document.addEventListener("contextmenu", (e) => {
   if (!["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) e.preventDefault();

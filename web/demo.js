@@ -179,6 +179,7 @@
       novedades_tras_actualizar: /[?&]novedades\b/.test(location.search) ? { desde: "" } : null,
       sugerir_pin: /[?&]sugerirpin\b/.test(location.search),
       avisos_local_no: [],
+      jornada_ampliada: true,
       vista: /[?&]mes\b/.test(location.search) ? "mes" : "semana",
       zoom: 1, tema: (location.search.match(/[?&]tema=(\w+)/) || [])[1] || "sistema", pin: { activo: /[?&]pin\b/.test(location.search), desbloqueada: true, auto_min: 15 },
       paneles: { form: "abierto", habituales: "abierto", apuntes: "abierto", franja: "abierto", leyenda: "abierto" },
@@ -306,6 +307,9 @@
   };
   let avisoPend = [diaAviso(2), diaAviso(1), diaAviso(0)];
   // la campana: en la ventanita del aviso ya esta puesto (por eso ha saltado)
+  // la jornada de la 4.0 (Herramientas > Jornada y permisos)
+  const jornadaDemo = { jornada_ampliada: true, desayuno_ver_si: false, desayuno_ver: "0,5", permiso_dia: "7",
+                        permiso_dia_ver: "7", permiso_parcial: "fichada" };
   const recDemo = { activo: document.body.classList.contains("aviso"), hora: "14:00", ofrecido: false };
   const avisoDemo = () => ({
     texto: avisoPend.length ? `Te faltan horas por fichar esta semana (${fmt(avisoPend.reduce((s, x) => s + x.falta, 0))} en total):` : "",
@@ -801,6 +805,7 @@
       ruta_config: "C:\\Users\\demo\\AppData\\Roaming\\FichaCSIRC",
       logo: "", url: "https://proyectostic.ugr.es", hay_key: true, jornada: "7", desayuno_si: true,
       desayuno: "0,5", verano_si: true, verano: "5", verano_inicio: "16/06", verano_fin: "15/09",
+      ...jornadaDemo,
       actividad: "soporte", actividades: ["actuacion tecnica", "correctivo", "formacion", "gestion/planificacion", "soporte"],
       favoritos: tareas.slice(0, 2).map((t) => ({ id: t.id, nombre: t.nombre })) }),
     cfg_probar: (url) => espera(url ? { nombre: "Persona de Prueba" } : { error: "Escribe la URL y la API key." }),
@@ -808,13 +813,32 @@
     cfg_tareas: (u, k, pid) => espera(String(pid) === "2"
       ? { error: "No tienes permiso para ver las tareas de este proyecto." }
       : { tareas: [...tareas, { id: 14000, nombre: "[ASG] Migración de correo" }] }),
+    // como asistente.rs (la 4.0): una linea por temporada
     cfg_validar_jornada: (dd) => {
       const n = (x) => parseFloat(String(x).replace(",", "."));
+      const f = (x) => String(Math.round(x * 100) / 100).replace(".", ",");
       const of = n(dd.jornada), des = dd.desayuno_si ? n(dd.desayuno) : 0;
-      if (!(of > 0 && of <= 24)) return espera({ error: "Las horas por día (normal) deben ser un número entre 0 y 24." });
+      const ver = n(dd.verano), desv = dd.verano_si && dd.desayuno_ver_si ? n(dd.desayuno_ver) : 0;
+      if (!(of > 0 && of <= 24)) return espera({ error: "Las horas por día (normal) deben ser un número entre 0 y 24 (puedes usar medias horas, p. ej. 6,5)." });
+      if (dd.verano_si && !(ver > 0 && ver <= 24)) return espera({ error: "Las horas por día (verano) deben ser un número entre 0 y 24." });
       if (des >= of) return espera({ error: "El desayuno no puede ser igual o mayor que la jornada." });
-      return espera({ texto: des ? `Jornada ${dd.jornada} h − ${dd.desayuno} h de desayuno = fichas ${String(of - des).replace(".", ",")} h al día (un día de permiso cuenta como ${dd.jornada} h)`
-                                 : `Fichas ${dd.jornada} h al día.` });
+      if (desv && desv >= ver) return espera({ error: "El desayuno de verano no puede ser igual o mayor que la jornada de verano." });
+      for (const [k, que] of [["permiso_dia", "normal"], ["permiso_dia_ver", "verano"]]) {
+        if (dd[k] !== undefined && (k === "permiso_dia" || dd.verano_si) && !(n(dd[k]) > 0 && n(dd[k]) <= 24)) {
+          return espera({ error: `Lo que cuenta un día de permiso (${que}) debe ser un número entre 0 y 24.` });
+        }
+      }
+      const cuenta = (o, d) => d ? `${f(o)} h − ${f(d)} h de desayuno = fichas ${f(o - d)} h al día` : `fichas ${f(o)} h al día`;
+      const dia = dd.permiso_dia ?? dd.jornada;
+      let texto = `Normal: ${cuenta(of, des)} (un día de permiso cuenta como ${dia} h).`;
+      if (dd.verano_si) texto += `\nVerano: ${cuenta(ver, desv)} (un día de permiso cuenta como ${dd.permiso_dia_ver ?? dia} h).`;
+      return espera({ texto });
+    },
+    jornada_cargar: () => espera({ jornada: "7", desayuno_si: true, desayuno: "0,5", verano_si: true, verano: "5",
+      verano_inicio: "16/06", verano_fin: "15/09", ...jornadaDemo }),
+    jornada_guardar: (dd) => {
+      for (const k of ["desayuno_ver_si", "desayuno_ver", "permiso_dia", "permiso_dia_ver", "permiso_parcial"]) jornadaDemo[k] = dd[k];
+      return espera({ ok: true });
     },
     cfg_guardar: () => espera({ ok: true }),
     cerrar: () => espera({ ok: true }),

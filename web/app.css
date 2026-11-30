@@ -481,6 +481,9 @@ kbd { font: 12px ui-monospace, Consolas, monospace; background: var(--fondo); bo
 .contenido-asistente h2 { font-size: 18px; margin-bottom: 12px; }
 .campo-asistente { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 4px 12px; align-items: center; margin: 10px 0; }
 .campo-asistente > .tenue { grid-column: 2; font-size: 12px; }
+/* Jornada y permisos: la regla del permiso por horas */
+.grupo-permiso { border: 1px solid var(--borde); border-radius: 6px; padding: 4px 12px 2px; margin: 12px 0; }
+.grupo-permiso > legend { padding: 0 4px; font-weight: 600; }
 .contenido-asistente .lista { min-height: 180px; }
 .dos-listas { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px; }
 .dos-listas h4 { margin: 0 0 4px; }

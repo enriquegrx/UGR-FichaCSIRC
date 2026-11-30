@@ -420,6 +420,15 @@ pub async fn api(metodo: String, args: Vec<Value>, estado: tauri::State<'_, Esta
             e.exigir_desbloqueo(&cfg)?;
             Ok(asistente::cfg_guardar(e, &cfg, args.first().unwrap_or(&Value::Null)))
         }
+        // ---- Herramientas > Jornada (cambiar de servicio u horario) ----
+        "jornada_cargar" => {
+            e.exigir_desbloqueo(&cfg)?;
+            Ok(asistente::jornada_cargar(&cfg, false))
+        }
+        "jornada_guardar" => {
+            e.exigir_desbloqueo(&cfg)?;
+            Ok(asistente::jornada_guardar(e, args.first().unwrap_or(&Value::Null)))
+        }
         "cerrar" => {
             app.exit(0);
             Ok(json!({"ok": true}))
@@ -1066,6 +1075,8 @@ fn inicio(e: &Estado, cfg: &Cfg) -> Value {
         "sugerir_pin": sugerir_pin(cfg, h),
         "avisos_local_no": cfg.lista("avisos_local_no"),
         "pin": pin_estado(e, cfg),
+        // Herramientas > Jornada (solo la 4.0)
+        "jornada_ampliada": true,
         "zoom": zoom(cfg),
         "tema": tema(cfg),
         "plataforma": format!("{}{}", plataforma(), if crate::modo::PRODUCCION { "" } else { " · Rust (en pruebas)" }),

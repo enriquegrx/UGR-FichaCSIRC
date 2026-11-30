@@ -186,7 +186,7 @@ pub fn info_permiso_dia(e: &Estado, cfg: &Cfg, iso: &str) -> Result<Value, Strin
     let reglas = Reglas::desde(cfg);
     let h = hoy();
     let jornada = reglas.jornada_de(d);
-    let entero = reglas.horas_dia_permiso();
+    let entero = reglas.horas_dia_permiso_de(d);
     let ya = reglas.horas_permiso(iso);
     let libre = redondear(jornada.max(entero) - ya, 2);
     let tipos: Vec<Value> = reglas.tipos.iter().map(|t| {
@@ -221,7 +221,7 @@ pub fn anadir_permiso(e: &Estado, cfg: &Cfg, iso: &str, tipo: &str, horas: &Valu
                                               fmt_hhmm(disp), t.nombre, fmt_hhmm(h))}));
     }
     // tope: un dia completo de permiso (7 h) o la jornada si fuera mayor
-    let tope = reglas.jornada_de(d).max(reglas.horas_dia_permiso());
+    let tope = reglas.jornada_de(d).max(reglas.horas_dia_permiso_de(d));
     if reglas.horas_permiso(iso) + h > tope + 1e-9 {
         return Ok(json!({"error": format!("Las horas de permiso del día no pueden superar la jornada ({}).", fmt_horas(tope).replace(',', "."))}));
     }
