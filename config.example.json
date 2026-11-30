@@ -6,6 +6,9 @@
   "jornada_verano": 5,
   "desayuno": 0,
   "horas_dia_permiso": 7,
+  "desayuno_verano": 0,
+  "horas_dia_permiso_verano": 7,
+  "permiso_parcial": "fichada",
   "verano_inicio": [
     6,
     16

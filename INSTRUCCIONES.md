@@ -335,6 +335,16 @@ La app recuerda la vista que dejaste.
   aplicar una plantilla o copiar un día. Antes te enseña un resumen y todo se
   deshace junto. En **«Te pasas»** salen los días con horas de más y los
   apuntes repetidos.
+- 📌 **Tareas asignadas** (botón 📌, con el número): las tareas de
+  ProyectosTIC asignadas a ti que no están cerradas. Pulsa una cabecera para
+  ordenarlas (% hecho, proyecto, fecha de fin, prioridad…). **Fichar** la pone
+  en *Añadir apunte*; ↗ la abre en ProyectosTIC; ☆ la hace favorita. Las que
+  te han asignado desde la última vez salen marcadas como *nueva*.
+- ☕ **Jornada y permisos** (*Herramientas*): tu jornada normal y la de verano,
+  si se descuenta el desayuno en cada una, cuánto cuenta un día de permiso en
+  cada temporada y si un permiso por horas se descuenta de lo que fichas o de
+  la jornada oficial. Cada servicio lo cuenta a su manera: si cambias de
+  servicio, cámbialo aquí.
 - 🗓️ **Plantillas de semana**: guarda de lunes a viernes, cada día con sus
   apuntes, y aplícala entera.
 - 🔍 **Buscar en mis apuntes** (Ctrl+F): en qué días fichaste una tarea o un
@@ -369,7 +379,8 @@ fichas en ella un día. Por eso este botón va aparte del panel *Añadir apunte*
 - ➕ **Crear una tarea**: **Tareas → Nueva tarea…** (o Ctrl+N). Escribe el título, elige el
   proyecto y el tipo y, si quieres, la tarea de la que cuelga, el tiempo
   estimado y la descripción. Abajo ves cómo va a quedar. Al crearla, queda en
-  el formulario para fichar en ella.
+  el formulario para fichar en ella (si es para otra persona, no). Los
+  proyectos salen por orden alfabético.
 - 👤 **Asignada a**: de entrada, a ti. Puedes dejarla sin asignar («Nadie») o
   dársela a otra persona del proyecto: salen los miembros de ese proyecto a
   los que ProyectosTIC deja asignar tareas (personas, no grupos). Al cambiar

@@ -64,6 +64,19 @@ Ver `README.md` para la definición completa y el historial de decisiones.
   las ramas que no llaman a `exigir_desbloqueo` (no piden el PIN) son las de la
   lista `SIN_PIN_RUST`. Una rama nueva sin PIN obliga a decidirlo y anotarla.
 
+- rc.9 (30-11-2026): **jornada por servicio** (cada servicio cuenta distinto
+  el desayuno y los permisos): `desayuno_verano`, `horas_dia_permiso_verano` y
+  `permiso_parcial` (`fichada` por defecto u `oficial`, la misma regla marcado
+  en el día o imputado; antes el marcado iba por lo fichado y el imputado por
+  la oficial, media hora de diferencia). Se edita en el asistente y en
+  *Herramientas → Jornada y permisos* (`jornada_cargar` / `jornada_guardar`,
+  solo la 4.0: la 3.x no lo ofrece y no lee esas claves). **Tareas asignadas**
+  (`asignadas.rs`, filtro `assignee = me` y `status o`): la pidió un usuario
+  tras poder asignar tareas; se consulta al abrir y cada 10 min, no en cada
+  refresco. Las nuevas se comparan con `asignadas_vistas` (la primera vez nada
+  es nuevo). Una tarea creada para otra persona ya no va al formulario propio.
+  Proyectos de Nueva tarea y Modificar por orden alfabético (`por_nombre`).
+
 ## Estructura de la versión 3 (Python)
 Lo que sigue describe la app de Python (3.0 a 3.2.2). Ya no se publica, pero su
 código se conserva y se mantiene a la par.

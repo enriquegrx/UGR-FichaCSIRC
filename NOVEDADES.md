@@ -129,6 +129,29 @@ instalada aparece en el pie de la ventana.
   apuntes, y aplícala entera.
 - **Buscar en mis apuntes** del año (Ctrl+F).
 
+**Tareas asignadas**
+- Botón **📌 Asignadas**, junto a *Por completar*, con el número de tareas de
+  ProyectosTIC **asignadas a ti que no están cerradas**. Se pone en ámbar si
+  te han asignado alguna desde la última vez que miraste.
+- La lista se **ordena pulsando la cabecera**: por % hecho, proyecto, fecha de
+  fin, prioridad, estado o la última modificación, y se acuerda del orden.
+  Las que ya pasaron su fecha de fin salen en rojo; las nuevas, marcadas.
+- En cada una: **Fichar** (la pone en *Añadir apunte*), abrirla en
+  ProyectosTIC o hacerla favorita. Las de proyectos que tienes ocultos no
+  salen, solo se cuentan.
+
+**Jornada y permisos**
+- *Herramientas → Jornada y permisos*: cambia tu jornada cuando quieras (si
+  cambias de servicio u horario) sin pasar por todo el asistente.
+- **Cada servicio lo cuenta a su manera**, y ahora se puede elegir:
+  - el **desayuno** se descuenta en la jornada normal, en la de verano, en
+    las dos o en ninguna;
+  - lo que cuenta **un día de permiso** (asuntos propios, vacaciones…) en
+    cada temporada: por ejemplo, 7 h en invierno y 5 h en verano;
+  - un **permiso por horas** (médico, deber inexcusable…) se descuenta de lo
+    que fichas o de la jornada oficial con desayuno, igual si lo marcas en el
+    día que si lo imputas en ProyectosTIC. Por defecto, de lo que fichas.
+
 **Aviso diario de fichaje**
 - **Campana en la barra** con la hora del aviso («🔔 14:00»). Un clic para
   activarlo, cambiar la hora o quitarlo; la hora se queda hasta que la cambies.
@@ -151,7 +174,8 @@ instalada aparece en el pie de la ventana.
 - **Nueva tarea** (también Ctrl+N y *Archivo*): crea una tarea sin salir de
   FichaCSIRC, con su título, proyecto, tipo, descripción y tiempo estimado.
   Antes de crearla ves cómo va a quedar y, al crearla, queda en el formulario
-  lista para fichar.
+  lista para fichar (si es para otra persona, no: el aviso dice para quién).
+- Los **proyectos salen por orden alfabético**, para encontrar antes el tuyo.
 - **De cuál cuelga**: eliges la tarea madre en el árbol de tareas abiertas del
   proyecto. Si no eliges ninguna, cuelga directamente del proyecto.
 - Desde **Buscar tarea**: si la que buscas no existe, **＋ Nueva tarea…** la
@@ -180,6 +204,16 @@ instalada aparece en el pie de la ventana.
   «Tareas» aparece igualmente, solo con *Modificar una tarea*.
 - «Nueva tarea» se abre en el último proyecto en el que creaste una; la primera
   vez, en el de la tarea que tengas puesta en *Añadir apunte*.
+
+**Además**
+- Más de 80 arreglos de una revisión completa. Entre ellos: «He olvidado el
+  PIN» ya se ve sobre la pantalla de bloqueo y «Nunca» quita de verdad el
+  bloqueo por inactividad; dos «+» seguidos no mezclan las tareas; Guardar en
+  INARI no borra lo elegido; los permisos de minutos sueltos (1:20) ya no se
+  quedan en *Por completar*; un día entero de permiso en verano no cuenta como
+  exceso; «Al día ✔» no cuenta las horas de días que aún no han llegado; tras
+  actualizar se conservan *Iniciar con Windows* y las novedades; la barra fija
+  ya no tapa la de *Por completar*.
 
 **Icono junto al reloj**
 - **«Completar hoy con…»** tu tarea habitual, desde el menú del icono y sin

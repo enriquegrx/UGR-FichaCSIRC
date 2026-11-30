@@ -129,7 +129,16 @@ de la 3 (de la 3.1.4 a la 3.2.2).
   concesiones se introducen a mano: el portal de personal no las expone por API.
 - ☕ Distinguir la **jornada oficial** de la que se ficha: si media hora es de
   desayuno, fichas 6,5 h al día pero **un día completo de permiso cuenta como 7 h**,
-  que es como lo descuenta el portal (`desayuno` y `horas_dia_permiso`).
+  que es como lo descuenta el portal (`desayuno` y `horas_dia_permiso`). En la
+  4.0, cada temporada lo suyo y la regla de cada servicio, en *Herramientas →
+  Jornada y permisos*: desayuno de verano (`desayuno_verano`), lo que cuenta un
+  día de permiso en verano (`horas_dia_permiso_verano`) y si un permiso por
+  horas se descuenta de lo que se ficha o de la jornada oficial con desayuno
+  (`permiso_parcial`: `fichada`, por defecto, u `oficial`), igual marcado en el
+  día que imputado como actividad.
+- 📌 **Tareas asignadas** (4.0): botón con las tareas de ProyectosTIC asignadas
+  a ti y sin cerrar, ordenables por % hecho, proyecto, fin, prioridad…; las
+  nuevas desde la última vez, marcadas (`asignadas_vistas`, `asignadas_orden`).
 - 🔗 **Asociar una actividad con su tarea** (botón derecho sobre Actividad): al
   elegir esa actividad, la tarea cambia sola a la que le corresponde. Hace falta
   porque OpenProject devuelve las mismas actividades para todas las tareas y nada
@@ -306,7 +315,7 @@ de la raíz, son de la versión 3.
 
 | Ruta | Descripción |
 |---|---|
-| `tauri/` | **La app (4.0)**: Rust + Tauri 2. En `src/`: `main.rs` (arranque, ventana y argumentos), `api.rs` (los métodos que llama la interfaz), `openproject.rs` (cliente de la API), `reglas.rs` (jornada, festivos y permisos), `apuntes.rs`, `tarea.rs` (crear, modificar y duplicar tareas), `completar.rs`, `estadisticas.rs`, `resumen.rs`, `permisos.rs`, `herramientas.rs`, `inari.rs`, `copias.rs`, `config.rs`, `pin.rs`, `asistente.rs`, `ayuda.rs`, `sistema.rs` (aviso diario, icono junto al reloj y actualizaciones) y `modo.rs` (pruebas o producción). `nsis/hooks.nsh` hace que el instalador de Windows sustituya a la versión 3. |
+| `tauri/` | **La app (4.0)**: Rust + Tauri 2. En `src/`: `main.rs` (arranque, ventana y argumentos), `api.rs` (los métodos que llama la interfaz), `openproject.rs` (cliente de la API), `reglas.rs` (jornada, festivos y permisos), `apuntes.rs`, `tarea.rs` (crear, modificar y duplicar tareas), `completar.rs`, `asignadas.rs` (Tareas asignadas), `estadisticas.rs`, `resumen.rs`, `permisos.rs`, `herramientas.rs`, `inari.rs`, `copias.rs`, `config.rs`, `pin.rs`, `asistente.rs`, `ayuda.rs`, `sistema.rs` (aviso diario, icono junto al reloj y actualizaciones) y `modo.rs` (pruebas o producción). `nsis/hooks.nsh` hace que el instalador de Windows sustituya a la versión 3. |
 | `rellenar_horas.py` | Versión 3 (Python). Motor: API, jornada, apuntes, exportación y modo consola. |
 | `configurar.py` | Utilidades de configuración y comprobación de conexión. |
 | `registrar_web.py` | Versión 3 (Python): ventana pywebview y la clase `Api` que usa la interfaz; asistente, aviso (`--recordatorio`) y actualizaciones. Los métodos de `Api` se llaman igual que los de `tauri/src/api.rs`. |
