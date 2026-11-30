@@ -1526,7 +1526,7 @@
          `la galleta no explica los niveles: ${modo.querySelector(".modo-galleta").textContent}`);
       // y dice en que proyectos deja crear, solo en el nivel dios
       const donde = [...modo.querySelectorAll(".modo-nivel.mio .modo-proyectos li")].map((x) => x.textContent).join(" | ");
-      ok(donde === "Sistemas de Gestión | Aulas y Teledocencia", `la galleta no dice en qué proyectos: ${donde}`);
+      ok(donde === "Aulas y Teledocencia | Sistemas de Gestión", `la galleta no dice en qué proyectos: ${donde}`);
       ok(modo.querySelectorAll(".modo-proyectos").length === 1, "la lista de proyectos sale también en el otro nivel");
       // quien no puede crear pero si modificar: nivel loser, sin «＋ Nueva», y Modificar en Archivo
       const suyo = st.crear;
@@ -1625,16 +1625,18 @@
       ok(document.querySelector(".nt-ruta").textContent.includes("› [2026_AUL] Servicio › [2026_AUL] Mantenimientos › Revisión de megafonía"),
          `la vista previa no dice de cuál cuelga: ${document.querySelector(".nt-ruta").textContent}`);
       const crearApi = api().nueva_tarea_crear;
-      let mandado = null;
-      api().nueva_tarea_crear = (n) => { mandado = n; return crearApi(n); };
+      let mandado = null, creada = null;
+      api().nueva_tarea_crear = async (n) => { mandado = n; creada = await crearApi(n); return creada; };
       try {
         crear().click();
         ok(await hasta(() => !dlg()), "no se cierra al crear");
       } finally { api().nueva_tarea_crear = crearApi; }
       ok(mandado.asignado === 31 && mandado.asignar === false, `no manda a quién se asigna: ${JSON.stringify(mandado)}`);
-      ok(await hasta(() => $("tarea").value.endsWith("- Tarea de humo")), `formulario: ${$("tarea").value}`);
-      ok((await api().tarea_datos(parseInt($("tarea").value, 10))).asignado?.id === 31, "la tarea no queda asignada a quien se eligió");
-      ok(await hasta(() => !$("aviso-deshacer").hidden && /creada en ProyectosTIC/.test($("aviso-deshacer").textContent)), "no dice que se ha creado");
+      // para otra persona: no va a tu Añadir apunte (no la vas a fichar tu); el aviso dice a quien
+      ok(await hasta(() => !$("aviso-deshacer").hidden && /creada en ProyectosTIC.*Asignada a Carmen Ruiz/.test($("aviso-deshacer").textContent)),
+         `no dice que se ha creado ni para quién: ${$("aviso-deshacer").textContent}`);
+      ok(!$("tarea").value.endsWith("- Tarea de humo"), `la de otra persona va al formulario: ${$("tarea").value}`);
+      ok((await api().tarea_datos(creada.tarea.id)).asignado?.id === 31, "la tarea no queda asignada a quien se eligió");
       ok(st.crear.ultimo === 3, "no recuerda el proyecto para la próxima");
       ocultarAviso();
     });
