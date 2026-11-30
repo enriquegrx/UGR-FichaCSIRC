@@ -25,6 +25,42 @@
 !define CLAVE_3X "Software\Microsoft\Windows\CurrentVersion\Uninstall\{B3F1B0A2-4C7E-4E2A-9C3D-FICHACSIRC001}_is1"
 !define CLAVE_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
+; Un .exe en marcha no se deja abrir para escribir: asi se sabe si sigue
+; abierto sin depender de taskkill (que no puede con una app que corre con mas
+; permisos que el instalador: paso de verdad en una sesion de Administrador,
+; con el instalador abierto desde las descargas del navegador). Si sigue
+; abierta, se pide cerrarla con Reintentar / Cancelar en vez del "Permisos
+; insuficientes ... Anulada" de Tauri, que no deja reintentar.
+!macro FICHA_ESPERAR_CERRADA EXE
+  !define _ID_ESPERA ${__COUNTER__}
+  espera_${_ID_ESPERA}:
+  ${If} ${FileExists} "${EXE}"
+    ClearErrors
+    FileOpen $R7 "${EXE}" a
+    ${If} ${Errors}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "FichaCSIRC sigue abierta y no se ha podido cerrar.$\n$\nCiérrala y pulsa Reintentar. Si tiene icono junto al reloj: botón derecho sobre él y Salir.$\n$\nSi no ves ni su ventana ni su icono, ciérrala desde el Administrador de tareas (Ctrl+Mayús+Esc): pestaña Detalles, fichacsirc.exe, Finalizar tarea." /SD IDCANCEL IDRETRY espera_${_ID_ESPERA}
+      Abort "FichaCSIRC sigue abierta: no se ha hecho nada. Ciérrala y vuelve a abrir el instalador."
+    ${Else}
+      FileClose $R7
+    ${EndIf}
+  ${EndIf}
+  !undef _ID_ESPERA
+!macroend
+
+; Cerrar FichaCSIRC por nombre, SIN /T: cuando la propia app lanza el
+; instalador ("Actualizar"), este es hijo suyo y con /T se mataria a si mismo.
+; taskkill devuelve 0 si cerro algo y 128 si ya no quedaba ninguno.
+!macro FICHA_TASKKILL
+  StrCpy $R9 0
+  ${Do}
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "FichaCSIRC.exe" /F'
+    Pop $R8
+    ${IfThen} $R8 != 0 ${|} ${ExitDo} ${|}
+    Sleep 500
+    IntOp $R9 $R9 + 1
+  ${LoopUntil} $R9 >= 10
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
     ; lo que dejo una instalacion anterior en la carpeta vieja (solo el
@@ -46,25 +82,10 @@
     ; hijo suyo y con /T se mataria a si mismo. Tauri solo mira su propio
     ; ejecutable (por ruta): a la 3.x, que vive en otra carpeta, no la ve.
     ; taskkill devuelve 0 si cerro algo y 128 si ya no quedaba ninguno.
-    cerrar_fichacsirc:
-    StrCpy $R9 0
-    ${Do}
-      nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "FichaCSIRC.exe" /F'
-      Pop $R8
-      ${IfThen} $R8 != 0 ${|} ${ExitDo} ${|}
-      Sleep 500
-      IntOp $R9 $R9 + 1
-    ${LoopUntil} $R9 >= 10
+    !insertmacro FICHA_TASKKILL
 
-    ; ...y COMPROBAR que la 3.x se ha cerrado, que taskkill puede no poder: si el
-    ; instalador corre con menos permisos que la app (paso de verdad: abierto
-    ; desde las descargas de Firefox en una sesion de Administrador, donde
-    ; Firefox baja a integridad media y la app, lanzada desde el Explorador,
-    ; esta en alta), devuelve "Acceso denegado" y la 3.x sigue en marcha. Se
-    ; instalaba igual y quedaban la 3.x abierta y media carpeta suya sin borrar.
-    ; Un .exe en marcha no se deja abrir para escribir: asi se sabe sin
-    ; depender de taskkill. Si sigue abierta, se pide cerrarla; con "Cancelar"
-    ; no se instala nada (aun no se ha copiado ningun fichero).
+    ; ...y COMPROBAR que se han cerrado la 3.x y la 4.x anterior. Con
+    ; "Cancelar" no se instala nada (aun no se ha copiado ningun fichero).
     ReadRegStr $R0 HKCU "${CLAVE_3X}" "InstallLocation"
     ${If} $R0 == ""
       StrCpy $R0 "$LOCALAPPDATA\Programs\FichaCSIRC"
@@ -73,16 +94,11 @@
     ${If} $R1 == "\"
       StrCpy $R0 $R0 -1
     ${EndIf}
-    ${If} ${FileExists} "$R0\FichaCSIRC\FichaCSIRC.exe"
-      ClearErrors
-      FileOpen $R7 "$R0\FichaCSIRC\FichaCSIRC.exe" a
-      ${If} ${Errors}
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "FichaCSIRC sigue abierta y no se ha podido cerrar.$\n$\nCiérrala y pulsa Reintentar. Si tiene icono junto al reloj: botón derecho sobre él y Salir.$\n$\nSi no ves ni su ventana ni su icono, ciérrala desde el Administrador de tareas (Ctrl+Mayús+Esc): pestaña Detalles, FichaCSIRC.exe, Finalizar tarea." /SD IDCANCEL IDRETRY cerrar_fichacsirc
-        Abort "FichaCSIRC sigue abierta: no se ha instalado nada. Ciérrala y vuelve a abrir el instalador."
-      ${Else}
-        FileClose $R7
-      ${EndIf}
-    ${EndIf}
+    !insertmacro FICHA_ESPERAR_CERRADA "$R0\FichaCSIRC\FichaCSIRC.exe"
+    ; y la 4.x que se va a sustituir (Tauri, si no puede cerrarla, anula sin
+    ; dejar reintentar). Solo aqui, tras el taskkill: en el de pruebas, sin
+    ; taskkill, se deja a Tauri, que ofrece cerrarla el mismo.
+    !insertmacro FICHA_ESPERAR_CERRADA "$INSTDIR\${MAINBINARYNAME}.exe"
   !endif
 !macroend
 
@@ -139,5 +155,17 @@
     ${If} $R1 != ""
       WriteRegStr HKCU "${CLAVE_RUN}" "FichaCSIRC" '"$INSTDIR\${MAINBINARYNAME}.exe" --minimizado'
     ${EndIf}
+  !endif
+!macroend
+
+; Al desinstalar, y tambien cuando el instalador de una version posterior
+; ejecuta este desinstalador antes de instalar ("Desinstalar antes de
+; instalar"): cerrar la app y, si no se puede, pedir que se cierre con
+; Reintentar. Solo vale a partir de la version que trae este gancho: el
+; desinstalador que ya esta en el equipo es el de la version instalada.
+!macro NSIS_HOOK_PREUNINSTALL
+  !if "${PRODUCTNAME}" == "FichaCSIRC"
+    !insertmacro FICHA_TASKKILL
+    !insertmacro FICHA_ESPERAR_CERRADA "$INSTDIR\${MAINBINARYNAME}.exe"
   !endif
 !macroend
