@@ -3539,6 +3539,13 @@ class Api:
     # Herramientas > Jornada y permisos es de la 4.0 (desayuno de verano, dia
     # de permiso por temporada y regla del permiso por horas): la 3.x no lo
     # ofrece en el menu (no manda "jornada_ampliada"); si llegara, lo dice.
+    # «Tareas asignadas» tambien es de la 4.0: la 3.x no ensena el boton.
+    def tareas_asignadas(self):
+        return {"error": "Esto es de la versión 4.0."}
+
+    def asignadas_guardar(self, d):
+        return self.tareas_asignadas()
+
     def jornada_cargar(self):
         return {"error": "Esto es de la versión 4.0. Aquí se cambia en Herramientas > Configuración (asistente)."}
 

@@ -1397,6 +1397,140 @@ async function dlgDiagnostico() {
 // ================================================================ bandeja del sistema
 
 // Icono junto al reloj (cerrar = esconder) e iniciar con Windows escondida.
+// ================================================================ Tareas asignadas (4.0)
+
+// Las tareas de ProyectosTIC asignadas a ti que no estan cerradas. Se ordenan
+// pulsando la cabecera (se recuerda el orden). En cada fila: fichar en ella
+// (al formulario de Añadir apunte), abrirla en ProyectosTIC o hacerla
+// favorita. Las que no estaban la ultima vez salen marcadas como nuevas; al
+// abrir la lista dejan de serlo. Las de proyectos ocultos solo se cuentan.
+const ASIG_COLUMNAS = [["nombre", "Tarea"], ["proyecto", "Proyecto"], ["porcentaje", "% hecho"], ["fin", "Fin"],
+                       [null, "Horas"], ["prioridad", "Prioridad"], ["estado", "Estado"], ["actualizada", "Modificada"]];
+
+function compararAsignadas(campo, asc) {
+  const texto = (a, b) => String(a).localeCompare(String(b), "es", { sensitivity: "base", numeric: true });
+  const valor = {
+    nombre: (t) => t.nombre, proyecto: (t) => t.proyecto?.nombre || null, porcentaje: (t) => t.porcentaje,
+    fin: (t) => t.fin, prioridad: (t) => t.prioridad_n, estado: (t) => t.estado || null, actualizada: (t) => t.actualizada,
+  }[campo] || ((t) => t.fin);
+  return (a, b) => {
+    const x = valor(a), y = valor(b);
+    // lo que no tiene valor (sin fecha de fin, sin %), siempre al final
+    if (x === null || x === undefined || y === null || y === undefined) {
+      if ((x ?? null) === (y ?? null)) return texto(a.nombre, b.nombre);
+      return x === null || x === undefined ? 1 : -1;
+    }
+    const c = typeof x === "number" && typeof y === "number" ? x - y : texto(x, y);
+    return (asc ? c : -c) || texto(a.nombre, b.nombre);
+  };
+}
+
+async function dlgAsignadas() {
+  const d = dialogo({ titulo: "📌 Tareas asignadas", ancho: 1000, botones: [
+    { texto: "Actualizar", izquierda: true, id: "act", accion: () => cargar() },
+    { texto: "Cerrar", clase: "primario", accion: (dd) => dd.cerrar() }] });
+  const info = el("p", { class: "nota tenue", text: "Mirando en ProyectosTIC…" });
+  const caja = el("div", { class: "asig-lista" });
+  d.cuerpo.append(info, caja);
+  let r = null, orden = { campo: "fin", asc: true };
+  const hoy = hoyIso();
+  const fecha = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "—");
+  const horas = (t) => (t.estimado ? `${fmtHoras(t.imputado || 0)} / ${fmtHoras(t.estimado)} h`
+                                   : (t.imputado ? `${fmtHoras(t.imputado)} h` : "—"));
+  const esFavorita = (t) => (st.favLista || []).some((f) => Number(f.id) === Number(t.id));
+
+  const fichar = async (t) => {
+    d.cerrar();
+    if (!textoDeTarea(t.id)) ponerTareas(await llamar("elegir_tareas", [{ id: t.id, nombre: t.nombre }], false));
+    await usarTareaEnFormulario({ id: t.id, nombre: t.nombre });
+    estado(`«${corto(t.nombre, 50)}» en Añadir apunte: solo faltan las horas.`);
+  };
+  const favorita = async (t, boton) => {
+    const era = esFavorita(t);
+    const rr = await llamar("favorita", t.id, t.nombre, !era);
+    ponerTareas(rr.tareas);
+    repintarCampos();
+    boton.textContent = era ? "☆" : "★";
+    boton.title = era ? "Hacerla favorita" : "Quitarla de favoritas";
+    estado(era ? `«${corto(t.nombre, 50)}» ya no es favorita.` : `«${corto(t.nombre, 50)}» es ahora favorita.`);
+  };
+
+  function fila(t) {
+    const p = t.porcentaje;
+    const fav = el("button", { text: esFavorita(t) ? "★" : "☆",
+                               title: esFavorita(t) ? "Quitarla de favoritas" : "Hacerla favorita" });
+    fav.onclick = () => favorita(t, fav).catch(() => {});
+    return el("tr", { class: t.nueva ? "nueva" : "" },
+      el("td", { class: "asig-tarea" },
+        t.nueva ? el("span", { class: "chip-nueva", text: "nueva" }) : null,
+        el("span", { text: `#${t.id} ${t.nombre}`, title: [t.tipo, t.inicio ? `empieza el ${fecha(t.inicio)}` : ""].filter(Boolean).join(" · ") })),
+      el("td", { text: t.proyecto?.nombre || "—" }),
+      el("td", {}, p === null || p === undefined ? el("span", { class: "tenue", text: "—" })
+        : el("span", { class: "asig-pct", title: `${p} % hecho` },
+            el("i", { style: `width:${Math.max(0, Math.min(100, p))}%` }), el("b", { text: `${p} %` }))),
+      el("td", { class: t.fin && t.fin < hoy ? "vencida" : "", text: fecha(t.fin),
+                 title: t.fin && t.fin < hoy ? "Ya ha pasado la fecha de fin" : "" }),
+      el("td", { class: "num", text: horas(t), title: "Imputadas / estimadas" }),
+      el("td", { text: t.prioridad || "—" }),
+      el("td", { text: t.estado || "—" }),
+      el("td", { class: "tenue", text: fecha(t.actualizada) }),
+      el("td", { class: "asig-acciones" },
+        el("button", { text: "Fichar", title: "Ponerla en Añadir apunte", onclick: () => fichar(t).catch(() => {}) }),
+        el("button", { text: "↗", title: "Abrir en ProyectosTIC",
+                       onclick: () => llamar("abrir_tarea", t.id).catch(() => {}) }),
+        fav));
+  }
+
+  function pintar() {
+    if (!r) return;
+    if (!r.tareas.length) {
+      caja.replaceChildren(el("p", { class: "tenue", text: "No tienes tareas asignadas sin cerrar." }));
+      return;
+    }
+    const cab = ASIG_COLUMNAS.map(([campo, texto]) => {
+      if (!campo) return el("th", { text: texto });
+      const activa = orden.campo === campo;
+      const b = el("button", { class: "orden", text: texto + (activa ? (orden.asc ? " ▲" : " ▼") : ""),
+                               title: "Ordenar por esta columna (otra vez: al revés)" });
+      b.onclick = () => {
+        orden = { campo, asc: activa ? !orden.asc : true };
+        pintar();
+        llamar("asignadas_guardar", { orden }).catch(() => {});
+      };
+      return el("th", { "aria-sort": activa ? (orden.asc ? "ascending" : "descending") : "none" }, b);
+    });
+    const filas = [...r.tareas].sort(compararAsignadas(orden.campo, orden.asc)).map(fila);
+    caja.replaceChildren(el("table", { class: "tabla-dlg tabla-asig" },
+      el("thead", {}, el("tr", {}, ...cab, el("th", {}))), el("tbody", {}, ...filas)));
+  }
+
+  async function cargar() {
+    d.botones.act.disabled = true;
+    try {
+      const rr = await llamar("tareas_asignadas");
+      if (rr.error) { info.textContent = rr.error; info.className = "nota ambar"; return; }
+      r = rr;
+      orden = r.orden || orden;
+      const n = r.tareas.length;
+      info.className = "nota tenue";
+      info.textContent = [`${n} ${n === 1 ? "tarea asignada" : "tareas asignadas"} a ti sin cerrar`,
+        r.nuevas ? `${r.nuevas} ${r.nuevas === 1 ? "nueva" : "nuevas"} desde la última vez` : "",
+        r.ocultas ? `${r.ocultas} más en proyectos ocultos (Herramientas > Proyectos visibles)` : ""]
+        .filter(Boolean).join(" · ") + ".";
+      pintar();
+      // vistas: la proxima vez ya no son nuevas (aqui siguen marcadas)
+      await llamar("asignadas_guardar", { vistas: r.todas_ids }).catch(() => {});
+      ponerContadorAsignadas({ ...r, nuevas: 0 });
+    } catch (e) {
+      info.textContent = `No se pudo leer ProyectosTIC: ${e?.message || e}`;
+      info.className = "nota ambar";
+    } finally {
+      d.botones.act.disabled = false;
+    }
+  }
+  await cargar();
+}
+
 // ================================================================ Jornada (4.0)
 
 // Herramientas > Jornada y permisos: la jornada, el desayuno, lo que cuenta un

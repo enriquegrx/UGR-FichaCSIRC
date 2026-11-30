@@ -420,6 +420,17 @@ pub async fn api(metodo: String, args: Vec<Value>, estado: tauri::State<'_, Esta
             e.exigir_desbloqueo(&cfg)?;
             Ok(asistente::cfg_guardar(e, &cfg, args.first().unwrap_or(&Value::Null)))
         }
+        // ---- Tareas asignadas (boton de arriba) ----
+        "tareas_asignadas" => {
+            e.exigir_desbloqueo(&cfg)?;
+            let cli = Cliente::desde(&cfg).map_err(|err| err.to_string())?;
+            let todas = cli.asignadas().await.map_err(|err| err.to_string())?;
+            Ok(crate::asignadas::vista(&cfg, todas))
+        }
+        "asignadas_guardar" => {
+            e.exigir_desbloqueo(&cfg)?;
+            crate::asignadas::guardar(args.first().unwrap_or(&Value::Null))
+        }
         // ---- Herramientas > Jornada (cambiar de servicio u horario) ----
         "jornada_cargar" => {
             e.exigir_desbloqueo(&cfg)?;
@@ -1077,6 +1088,8 @@ fn inicio(e: &Estado, cfg: &Cfg) -> Value {
         "pin": pin_estado(e, cfg),
         // Herramientas > Jornada (solo la 4.0)
         "jornada_ampliada": true,
+        // el boton «Tareas asignadas» (solo la 4.0)
+        "asignadas": true,
         "zoom": zoom(cfg),
         "tema": tema(cfg),
         "plataforma": format!("{}{}", plataforma(), if crate::modo::PRODUCCION { "" } else { " · Rust (en pruebas)" }),

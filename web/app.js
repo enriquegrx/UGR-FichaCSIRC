@@ -547,6 +547,7 @@ async function arrancar() {
   avisarCierreMes();
   refrescarFranja();
   refrescarPendientes(0);
+  iniciarAsignadas();
   pintarCampana();
   cargarPermisoCrear();
   // "Abrir «Por completar»" desde el aviso diario
@@ -1675,6 +1676,33 @@ function refrescarPendientes(retraso = 1500) {
     if (mio === pendSeq) ponerContadorPendientes(r);
   }, retraso);
 }
+// El boton 📌 (la 4.0): cuantas tareas tienes asignadas sin cerrar. Se mira
+// al abrir y cada 10 minutos, no en cada refresco (es una consulta mas a
+// ProyectosTIC); en ambar si hay alguna nueva desde la ultima vez. Si falla
+// (sin red, con el PIN puesto) se deja lo que habia, sin avisos.
+let asigT = null, asigSeq = 0;
+function iniciarAsignadas() {
+  if (!st.ini?.asignadas) return;
+  $("b-asig").hidden = false;
+  refrescarAsignadas();
+  clearInterval(asigT);
+  asigT = setInterval(refrescarAsignadas, 10 * 60 * 1000);
+}
+async function refrescarAsignadas() {
+  const mio = ++asigSeq;
+  let r;
+  try { r = await api().tareas_asignadas(); } catch (_e) { return; }
+  if (mio === asigSeq && r && !r.error) ponerContadorAsignadas(r);
+}
+function ponerContadorAsignadas(r) {
+  const b = $("b-asig"), n = r.tareas.length;
+  b.querySelector(".n-asig").textContent = String(n);
+  b.classList.toggle("con-nuevas", r.nuevas > 0);
+  b.title = !n ? "No tienes tareas asignadas sin cerrar"
+    : `${n} ${n === 1 ? "tarea asignada" : "tareas asignadas"} a ti sin cerrar`
+      + (r.nuevas ? ` (${r.nuevas} ${r.nuevas === 1 ? "nueva" : "nuevas"} desde la última vez)` : "");
+}
+
 function ponerContadorPendientes(r) {
   if (!r || r.error || r.anio !== Number(hoyIso().slice(0, 4))) return;
   const b = $("b-pend");
@@ -2372,6 +2400,7 @@ $("b-estad").onclick = async () => {
   await cargarSemana();
 };
 // Por completar: igual (otra pulsacion, a las fichas)
+$("b-asig").onclick = () => dlgAsignadas();
 $("b-pend").onclick = async () => {
   if (st.estad?.tipo !== "pend") { entrarPendientes(); return; }
   salirEstadisticas();

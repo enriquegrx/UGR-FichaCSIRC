@@ -161,6 +161,15 @@ impl Cliente {
         Ok(datos["_embedded"]["elements"].as_array().map(|a| a.iter().filter_map(wp_resumen).collect()).unwrap_or_default())
     }
 
+    /// Las tareas NO cerradas asignadas a quien usa la app (a su nombre, no a
+    /// un grupo), para «Tareas asignadas».
+    pub async fn asignadas(&self) -> Result<Vec<Value>, ErrorOp> {
+        let filtros = json!([{"assignee": {"operator": "=", "values": ["me"]}},
+                             {"status": {"operator": "o", "values": []}}]).to_string();
+        Ok(self.get_todos("/api/v3/work_packages", vec![("filters", filtros)]).await?
+            .iter().filter_map(crate::asignadas::wp_asignada).collect())
+    }
+
     /// Los apuntes de ESE usuario entre dos fechas (incluidas), paginando.
     pub async fn entradas_rango(&self, uid: &str, desde: &str, hasta: &str) -> Result<Vec<Apunte>, ErrorOp> {
         if uid.is_empty() {

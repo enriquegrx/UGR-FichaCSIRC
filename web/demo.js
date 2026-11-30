@@ -180,6 +180,7 @@
       sugerir_pin: /[?&]sugerirpin\b/.test(location.search),
       avisos_local_no: [],
       jornada_ampliada: true,
+      asignadas: true,
       vista: /[?&]mes\b/.test(location.search) ? "mes" : "semana",
       zoom: 1, tema: (location.search.match(/[?&]tema=(\w+)/) || [])[1] || "sistema", pin: { activo: /[?&]pin\b/.test(location.search), desbloqueada: true, auto_min: 15 },
       paneles: { form: "abierto", habituales: "abierto", apuntes: "abierto", franja: "abierto", leyenda: "abierto" },
@@ -307,6 +308,26 @@
   };
   let avisoPend = [diaAviso(2), diaAviso(1), diaAviso(0)];
   // la campana: en la ventanita del aviso ya esta puesto (por eso ha saltado)
+  // «Tareas asignadas» de la 4.0: la 14002 es nueva (no estaba la ultima vez)
+  let asigVistasDemo = new Set([14001, 14003, 14004]);
+  const asigOrdenDemo = { campo: "fin", asc: true };
+  const asignadasDemo = () => {
+    const ts = [
+      { id: 14001, nombre: "[ASG] Migración de correo", proyecto: { id: 1, nombre: "Sistemas de Gestión" }, porcentaje: 60,
+        inicio: "2026-11-02", fin: "2026-12-12", estimado: 20, imputado: 11.5, prioridad: "Alta", prioridad_n: 9,
+        estado: "En curso", tipo: "Tarea", actualizada: "2026-11-27T10:00:00Z" },
+      { id: 14002, nombre: "Renovar certificados del portal", proyecto: { id: 2, nombre: "ATE" }, porcentaje: 0,
+        inicio: null, fin: "2026-12-03", estimado: 4, imputado: null, prioridad: "Normal", prioridad_n: 8,
+        estado: "Nueva", tipo: "Tarea", actualizada: "2026-11-30T08:15:00Z" },
+      { id: 14003, nombre: "Documentar el procedimiento de copias", proyecto: { id: 1, nombre: "Sistemas de Gestión" },
+        porcentaje: 30, inicio: "2026-10-01", fin: "2026-11-20", estimado: null, imputado: 3, prioridad: "Baja",
+        prioridad_n: 7, estado: "En curso", tipo: "Tarea", actualizada: "2026-11-10T12:00:00Z" },
+      { id: 14004, nombre: "Revisar alertas del monitor", proyecto: { id: 3, nombre: "Área de Redes" }, porcentaje: null,
+        inicio: null, fin: null, estimado: null, imputado: 1, prioridad: "Normal", prioridad_n: 8, estado: "Nueva",
+        tipo: "Tarea", actualizada: "2026-11-25T09:30:00Z" },
+    ].map((t) => ({ ...t, nueva: !asigVistasDemo.has(t.id) }));
+    return { tareas: ts, ocultas: 1, nuevas: ts.filter((t) => t.nueva).length, todas_ids: [...ts.map((t) => t.id), 14099] };
+  };
   // la jornada de la 4.0 (Herramientas > Jornada y permisos)
   const jornadaDemo = { jornada_ampliada: true, desayuno_ver_si: false, desayuno_ver: "0,5", permiso_dia: "7",
                         permiso_dia_ver: "7", permiso_parcial: "fichada" };
@@ -833,6 +854,12 @@
       let texto = `Normal: ${cuenta(of, des)} (un día de permiso cuenta como ${dia} h).`;
       if (dd.verano_si) texto += `\nVerano: ${cuenta(ver, desv)} (un día de permiso cuenta como ${dd.permiso_dia_ver ?? dia} h).`;
       return espera({ texto });
+    },
+    tareas_asignadas: () => espera({ ...asignadasDemo(), orden: { ...asigOrdenDemo } }),
+    asignadas_guardar: (dd) => {
+      if (dd?.vistas) asigVistasDemo = new Set(dd.vistas.map(Number));
+      if (dd?.orden) Object.assign(asigOrdenDemo, dd.orden);
+      return espera({ ok: true });
     },
     jornada_cargar: () => espera({ jornada: "7", desayuno_si: true, desayuno: "0,5", verano_si: true, verano: "5",
       verano_inicio: "16/06", verano_fin: "15/09", ...jornadaDemo }),
