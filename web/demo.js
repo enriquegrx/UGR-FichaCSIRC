@@ -547,7 +547,9 @@
       : String(pid) === "3" ? { tareas: tareasAulas.map((t) => ({ ...t })) }
       : { tareas: [...tareas, { id: 14000, nombre: "[ASG] Migración de correo" }] }),
     // ---- crear tareas ----
-    nueva_tarea_proyectos: () => espera({ proyectos: proyectosCrear.map((p) => ({ ...p })), ultimo: ultimoCrear,
+    nueva_tarea_proyectos: () => espera({ proyectos: proyectosCrear.map((p) => ({ ...p }))
+                                            // por orden alfabetico, como la 4.0
+                                            .sort((x, y) => x.nombre.localeCompare(y.nombre, "es", { sensitivity: "base" })), ultimo: ultimoCrear,
                                           // con ?sincrear&modifica: no crea, pero puede modificar en Aulas
                                           modificar: !proyectosCrear.length && /[?&]modifica\b/.test(location.search)
                                             ? [{ id: 3, nombre: "Aulas y Teledocencia" }] : [],

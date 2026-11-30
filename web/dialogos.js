@@ -3210,10 +3210,15 @@ function dlgNuevaTarea({ titulo = "", proyecto = null, alCrear = null } = {}) {
     ponerTareas(r.tareas);
     olvidarMisProyectos();
     st.crear.ultimo = Number(proy.value);
+    // para otra persona: no va a Añadir apunte (no la vas a fichar tu)
+    const paraOtro = typeof asignada() === "number" ? otros().find((x) => x.id === asignada()) : null;
     cerrarDeVerdad();
-    await (alCrear ? alCrear(r.tarea) : usarTareaEnFormulario(r.tarea));
-    if (!pila.length) $("horas").focus();
-    avisoTareaCreada(r.tarea, r.aviso);
+    if (alCrear || !paraOtro) {
+      await (alCrear ? alCrear(r.tarea) : usarTareaEnFormulario(r.tarea));
+      if (!pila.length) $("horas").focus();
+    }
+    avisoTareaCreada(r.tarea, [paraOtro ? `Asignada a ${paraOtro.nombre}.` : "", r.aviso].filter(Boolean).join(" "));
+    if (typeof refrescarAsignadas === "function" && st.ini?.asignadas) refrescarAsignadas();
   }
 
   // Con una descripcion escrita, cerrar pregunta antes (Esc, la X o Cancelar).
@@ -3502,6 +3507,8 @@ function dlgModificarTarea({ tarea = null } = {}) {
     if (enFormulario) $("tarea").value = textoDeTarea(t.id) || `${r.tarea.id} - ${r.tarea.nombre}`;
     cerrarDeVerdad();
     avisoTarea(`Tarea ${r.tarea.id} modificada en ProyectosTIC: «${r.tarea.nombre}».${r.aviso ? " " + r.aviso : ""}`, r.tarea.id);
+    // si cambio a quien esta asignada, el 📌 lo cuenta ya (no a los 10 minutos)
+    if ("asignado" in c && st.ini?.asignadas) refrescarAsignadas();
   }
 
   // Con cambios sin guardar, cerrar pregunta antes (Esc, la X o Cancelar).

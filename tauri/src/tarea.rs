@@ -96,6 +96,16 @@ pub async fn crear(e: &Estado, cfg: &Cfg, d: &Value) -> Result<Value, String> {
     let Some(t) = openproject::wp_resumen(&creada) else {
         return error("ProyectosTIC ha respondido, pero sin los datos de la tarea. Mira allí si se ha creado.");
     };
+    // la que te asignas tu no es «nueva» en Tareas asignadas: ya la conoces
+    if asignado.is_some() && id_entero(&d["asignado"]).filter(|n| *n > 0).is_none() {
+        if let Some(id) = t["id"].as_i64() {
+            let _ = config::modificar(|c| {
+                if let Some(v) = c.get_mut("asignadas_vistas").and_then(Value::as_array_mut) {
+                    v.push(json!(id));
+                }
+            });
+        }
+    }
     Ok(tras_crear(e, cfg, d, pid, &titulo, t))
 }
 
