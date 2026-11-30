@@ -263,6 +263,10 @@ escritura inmediata y el modelo exclusivo por dia no hace falta.
   ese id, y la busqueda por texto se corta en 50 sin decirlo
   (`tauri/src/openproject.rs:147`).
 
+- **Plantillas de tarea con persona**: hoy solo guardan «a mí» o «a nadie»;
+  para quien crea a menudo la misma tarea para un companero, que recuerden a
+  quien (salio al repasar el flujo de asignar; de momento no se hace).
+
 ### Grandes
 
 - **Pruebas de la escritura de apuntes en Rust** (anadir, borrar, editar dia,
