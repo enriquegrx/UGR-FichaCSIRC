@@ -269,7 +269,7 @@ impl Cliente {
     /// Los proyectos en los que ProyectosTIC deja a este usuario crear tareas
     /// (permiso "añadir paquetes de trabajo", que va por proyecto y rol).
     pub async fn proyectos_crear(&self) -> Result<Vec<Value>, ErrorOp> {
-        Ok(self.get_todos("/api/v3/projects", vec![]).await?.iter().filter_map(proyecto_crear).collect())
+        Ok(por_nombre(self.get_todos("/api/v3/projects", vec![]).await?.iter().filter_map(proyecto_crear).collect()))
     }
 
     /// Los proyectos en los que este usuario puede MODIFICAR tareas (permiso
@@ -277,8 +277,8 @@ impl Cliente {
     /// como el de crear: se pregunta a /api/v3/capabilities.
     pub async fn proyectos_modificar(&self) -> Result<Vec<Value>, ErrorOp> {
         let Some(uid) = self.yo().await?["id"].as_i64() else { return Ok(vec![]) };
-        Ok(self.get_todos("/api/v3/capabilities", vec![("filters", filtro_capacidad(uid, "work_packages/update"))]).await?
-            .iter().filter_map(proyecto_de_capacidad).collect())
+        Ok(por_nombre(self.get_todos("/api/v3/capabilities", vec![("filters", filtro_capacidad(uid, "work_packages/update"))]).await?
+            .iter().filter_map(proyecto_de_capacidad).collect()))
     }
 
     /// Las personas a las que ProyectosTIC deja asignar tareas en el proyecto
@@ -484,8 +484,15 @@ pub fn asignable_de(x: &Value) -> Option<Value> {
 }
 
 /// Por nombre (sin distinguir mayusculas) y, a igualdad, por numero.
-pub fn ordenar_asignables(mut ps: Vec<Value>) -> Vec<Value> {
-    ps.sort_by_key(|p| (p["nombre"].as_str().unwrap_or("").to_lowercase(), p["id"].as_i64().unwrap_or(0)));
+pub fn ordenar_asignables(ps: Vec<Value>) -> Vec<Value> {
+    por_nombre(ps)
+}
+
+/// Por orden alfabetico del nombre, sin distinguir mayusculas ni tildes
+/// («Área» junto a «Archivo»), y a igualdad por numero. Los proyectos de
+/// Nueva tarea y Modificar llegan en el orden de ProyectosTIC, que no es este.
+pub fn por_nombre(mut ps: Vec<Value>) -> Vec<Value> {
+    ps.sort_by_cached_key(|p| (crate::herramientas::sin_tildes(p["nombre"].as_str().unwrap_or("")), p["id"].as_i64().unwrap_or(0)));
     ps
 }
 
@@ -763,6 +770,14 @@ pub async fn diagnostico(e: &ErrorOp) -> Value {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn proyectos_por_orden_alfabetico() {
+        let ps = vec![json!({"id": 3, "nombre": "Sistemas"}), json!({"id": 1, "nombre": "Área de Redes"}),
+                      json!({"id": 9, "nombre": "aplicaciones"}), json!({"id": 2, "nombre": "Archivo"})];
+        let nombres: Vec<String> = por_nombre(ps).iter().map(|p| p["nombre"].as_str().unwrap().to_string()).collect();
+        assert_eq!(nombres, ["aplicaciones", "Archivo", "Área de Redes", "Sistemas"]);
+    }
 
     type Responder = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
 
