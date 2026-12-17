@@ -24,7 +24,8 @@ const PIN_SUGERENCIA_DIAS: i64 = 30;
 // ---------------------------------------------------------------- textos de ayuda
 
 /// Un .md de los que van con la app como bloques {estilo, texto}: '## X' es un
-/// titulo de seccion, '**X**' un apartado y '- X' un punto (como _md_a_bloques).
+/// titulo de seccion, '**X**' un apartado, '- X' un punto y '  - X' (sangrado) un
+/// subpunto (como _md_a_bloques).
 pub fn md_a_bloques(md: &str, prefijo: &str) -> Value {
     let sin = |t: &str| t.replace("**", "").replace('*', "").replace('`', "");
     let mut out: Vec<Value> = Vec::new();
@@ -49,7 +50,7 @@ pub fn md_a_bloques(md: &str, prefijo: &str) -> Value {
             out.push(json!({"estilo": "apartado", "texto": sin(l)}));
         } else if let Some(t) = l.strip_prefix("- ") {
             volcar(&mut out, &mut estilo, &mut texto);
-            estilo = "punto";
+            estilo = if ln.starts_with([' ', '\t']) { "subpunto" } else { "punto" };
             texto = sin(t);
         } else if !l.is_empty() {
             texto = format!("{texto} {}", sin(l)).trim().to_string();
@@ -415,9 +416,10 @@ mod tests {
 
     #[test]
     fn bloques_de_markdown() {
-        let b = md_a_bloques("# Titulo\n\n## 3.2.2\n\n**Correcciones**\n- Una cosa\n  que sigue\n- Otra `x`\n\nTexto normal\n---\n", "Versión ");
+        let b = md_a_bloques("# Titulo\n\n## 3.2.2\n\n**Correcciones**\n- Una cosa\n  que sigue\n  - un detalle\n    largo\n- Otra `x`\n\nTexto normal\n---\n", "Versión ");
         assert_eq!(b, json!([{"estilo": "version", "texto": "Versión 3.2.2"}, {"estilo": "apartado", "texto": "Correcciones"},
-                            {"estilo": "punto", "texto": "Una cosa que sigue"}, {"estilo": "punto", "texto": "Otra x"},
+                            {"estilo": "punto", "texto": "Una cosa que sigue"}, {"estilo": "subpunto", "texto": "un detalle largo"},
+                            {"estilo": "punto", "texto": "Otra x"},
                             {"estilo": "normal", "texto": "Texto normal"}]));
     }
 

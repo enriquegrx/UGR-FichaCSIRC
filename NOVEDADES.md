@@ -19,6 +19,88 @@ instalada aparece en el pie de la ventana.
 - Los cálculos son los mismos: se han comparado con los de la versión 3, día a
   día, con apuntes reales. Lo cuenta *Ayuda → Tecnología utilizada*.
 
+**Crear tareas y asignarlas a compañeros**
+- Ahora **creas las tareas de ProyectosTIC desde FichaCSIRC**, sin ir a la
+  web: botón **«Tareas»** de la barra de arriba → *Nueva tarea* (también
+  Ctrl+N y *Archivo*), con su título, proyecto, tipo, de cuál cuelga, tiempo
+  estimado y descripción. Antes de crearla ves cómo va a quedar.
+- **Asígnala a quien la tiene que hacer**: a ti, a nadie o a un **compañero**
+  del proyecto (la lista es la de ProyectosTIC: los miembros a los que se les
+  pueden asignar tareas). Si es para ti, queda en el formulario lista para
+  fichar; si es para otra persona, el aviso te dice para quién y **a ella le
+  sale en su 📌 Asignadas**, marcada como nueva.
+- **Modificar una tarea** (botón «Tareas», o *Archivo*): título, de cuál
+  cuelga, tiempo estimado, **a quién está asignada** y descripción. Sirve
+  para **pasársela a un compañero** o para ponerle la tarea madre que se te
+  olvidó. Solo se cambia lo que tocas y lo ves antes de guardar.
+- Solo si ProyectosTIC te da permiso para crear tareas en algún proyecto. Si
+  no lo tienes, no aparece nada de esto y la ventana sigue como siempre. Si
+  te deja modificarlas pero no crearlas, el botón «Tareas» sale solo con
+  *Modificar una tarea*.
+- Los **proyectos salen por orden alfabético**, para encontrar antes el tuyo.
+  «Nueva tarea» se abre en el último proyecto en el que creaste una; la
+  primera vez, en el de la tarea que tengas puesta en *Añadir apunte*.
+- **De cuál cuelga**: eliges la tarea madre en el árbol de tareas abiertas del
+  proyecto. Si no eliges ninguna, cuelga directamente del proyecto.
+- Desde **Buscar tarea**: si la que buscas no existe, **＋ Nueva tarea…** la
+  crea con lo que hayas escrito en el filtro.
+- **Plantillas de tarea**: guarda lo que repites (proyecto, tipo, de cuál
+  cuelga, tiempo estimado, descripción) y rellena la tarea con un clic. Un
+  asterisco en el título marca lo que cambia cada vez, como el número de
+  ticket: queda seleccionado para escribir encima.
+- **Duplicar una tarea con todas las que cuelgan de ella**, en el mismo
+  proyecto o en otro: con otro nombre, cambiando un texto en todos los títulos
+  (2026 por 2027) y sin horas imputadas. Ves el árbol antes de crear nada; si
+  una tarea falla, se para ahí y puedes seguir desde esa.
+- Si ProyectosTIC pide un dato que FichaCSIRC no rellena (un campo propio
+  obligatorio), te lo dice antes y te lleva a la web.
+- En la cabecera, en broma: **Nivel dios** si puedes crear tareas y **Nivel
+  loser** si no. Al pasar el ratón explica cada nivel y dice en qué proyectos
+  puedes crearlas.
+
+**Tareas asignadas**
+- Botón **📌 Asignadas**, junto a *Tareas*, con el número de tareas de
+  ProyectosTIC **asignadas a ti que no están cerradas**. Se pone en ámbar si
+  te han asignado alguna desde la última vez que miraste.
+- La lista se abre **en la propia ventana**, como *Por completar* y
+  *Estadísticas* (otra pulsación, o «Hoy», vuelve a la semana).
+- Se **ordena pulsando la cabecera**: por % hecho, proyecto, fecha de
+  fin, prioridad, estado o la última modificación, y se acuerda del orden.
+  Las que ya pasaron su fecha de fin salen en rojo; las nuevas, marcadas.
+- En cada una: **Fichar** (la pone en *Añadir apunte*), abrirla en
+  ProyectosTIC o hacerla favorita. Las de proyectos que tienes ocultos no
+  salen, solo se cuentan.
+
+**Por completar**
+- Botón **🧩 Por completar** con el número de días del año sin completar (hasta
+  ayer), en fichas por mes: la que eliges filtra la lista.
+- Marca uno, varios o todos y **rellénalos de una vez**: completar lo que falta
+  con una tarea, repartirlo entre varias, aplicar una plantilla o copiar un
+  día. Antes de hacerlo te enseña un resumen, y todo se deshace de una vez.
+- Desde la misma lista se marca un día como **vacaciones, festivo, baja o
+  permiso**.
+- El número del botón (y el del icono junto al reloj) **se pone al día al
+  marcar** un festivo, unas vacaciones, una baja o un permiso, sin esperar al
+  siguiente apunte.
+- **«Te pasas»**: los días con horas de más y los apuntes repetidos, con el
+  botón para quitar ahí mismo el que sobra.
+- Los avisos de la semana y de cierre de mes traen **«Completar ahora»**.
+- **Plantillas de semana**: guarda de lunes a viernes, cada día con sus
+  apuntes, y aplícala entera.
+- **Buscar en mis apuntes** del año (Ctrl+F).
+
+**Jornada y permisos**
+- *Herramientas → Jornada y permisos*: cambia tu jornada cuando quieras (si
+  cambias de servicio u horario) sin pasar por todo el asistente.
+- **Cada servicio lo cuenta a su manera**, y ahora se puede elegir:
+  - el **desayuno** se descuenta en la jornada normal, en la de verano, en
+    las dos o en ninguna;
+  - lo que cuenta **un día de permiso** (asuntos propios, vacaciones…) en
+    cada temporada: por ejemplo, 7 h en invierno y 5 h en verano;
+  - un **permiso por horas** (médico, deber inexcusable…) se descuenta de lo
+    que fichas o de la jornada oficial con desayuno, igual si lo marcas en el
+    día que si lo imputas en ProyectosTIC. Por defecto, de lo que fichas.
+
 **Nuevo diseño**
 - **Semana**: cada día enseña sus horas con una barra por tarea, cada tarea de
   su color.
@@ -60,8 +142,7 @@ instalada aparece en el pie de la ventana.
   vez (y al volver a abrir la app) salen así, en el campo Tarea y en *Buscar
   tarea*.
 - Al pasar por una tarea del árbol sale su **☆** al final de la fila: la haces
-  favorita ahí mismo, sin tener que buscarla otra vez. (Y la ☆ ya no elige la tarea al
-  pulsarla: solo la marca o la quita de favoritas.)
+  favorita ahí mismo, sin tener que buscarla otra vez.
 - **⟳ Actualizar** (en «Tus proyectos» y en *Buscar tarea*; ahí también con
   F5): si alguien acaba de crear una tarea en ProyectosTIC, la trae sin esperar,
   y la lista se queda donde estaba, con lo que tenías marcado.
@@ -82,7 +163,8 @@ instalada aparece en el pie de la ventana.
   *Pegar aquí* van juntos, arriba del todo.
 - 📋 **Copiar varios días a la vez**: marca los días y pulsa **Ctrl+C** (o
   botón derecho sobre uno de ellos → *Copiar estos N días*). Se copian por
-  orden de fecha los que tienen apuntes. Al pegar (**Ctrl+V** o botón derecho →
+  orden de fecha los que tienen apuntes (copiar un solo día funciona como
+  siempre). Al pegar (**Ctrl+V** o botón derecho →
   *Pegar*):
   - con **varios días marcados**, el primero copiado va al primero marcado, el
     segundo al segundo… Si marcas más días de los copiados, se repiten (3
@@ -90,12 +172,11 @@ instalada aparece en el pie de la ventana.
     primeros;
   - con **un solo día** marcado, se pegan a partir de él en los días
     laborables siguientes (salta fines de semana, festivos, vacaciones y días
-    no laborables, y sigue en la semana siguiente si hace falta).
-
-  Antes de escribir nada te enseña qué día va a cuál y cuántos apuntes son, y
-  todo se quita con un solo **Deshacer**. Lo copiado sigue ahí al cambiar de
-  semana (copias esta, **Ctrl+→**, marcas y pegas), y en la vista de mes se
-  marca origen y destino sin moverse. Copiar un solo día funciona como siempre.
+    no laborables, y sigue en la semana siguiente si hace falta);
+  - antes de escribir nada te enseña qué día va a cuál y cuántos apuntes son,
+    y todo se quita con un solo **Deshacer**. Lo copiado sigue ahí al cambiar
+    de semana (copias esta, **Ctrl+→**, marcas y pegas), y en la vista de mes
+    se marca origen y destino sin moverse.
 - **Añadir apunte** ya no vacía Horas y Comentario si al final no se crea
   nada (ProyectosTIC lo rechaza, se cae la conexión o dices que no a repetir
   la tarea): lo escrito se queda para volver a intentarlo.
@@ -113,49 +194,6 @@ instalada aparece en el pie de la ventana.
   los días que te quedan por completar, cada uno con su enlace.
 - **Informe del periodo** en una página para imprimir o guardar como PDF.
 
-**Por completar**
-- Botón **🧩 Por completar** con el número de días del año sin completar (hasta
-  ayer), en fichas por mes: la que eliges filtra la lista.
-- Marca uno, varios o todos y **rellénalos de una vez**: completar lo que falta
-  con una tarea, repartirlo entre varias, aplicar una plantilla o copiar un
-  día. Antes de hacerlo te enseña un resumen, y todo se deshace de una vez.
-- Desde la misma lista se marca un día como **vacaciones, festivo, baja o
-  permiso**.
-- El número del botón (y el del icono junto al reloj) **se pone al día al
-  marcar** un festivo, unas vacaciones, una baja o un permiso, sin esperar al
-  siguiente apunte.
-- **«Te pasas»**: los días con horas de más y los apuntes repetidos, con el
-  botón para quitar ahí mismo el que sobra.
-- Los avisos de la semana y de cierre de mes traen **«Completar ahora»**.
-- **Plantillas de semana**: guarda de lunes a viernes, cada día con sus
-  apuntes, y aplícala entera.
-- **Buscar en mis apuntes** del año (Ctrl+F).
-
-**Tareas asignadas**
-- Botón **📌 Asignadas**, junto a *Tareas*, con el número de tareas de
-  ProyectosTIC **asignadas a ti que no están cerradas**. Se pone en ámbar si
-  te han asignado alguna desde la última vez que miraste.
-- La lista se abre **en la propia ventana**, como *Por completar* y
-  *Estadísticas* (otra pulsación, o «Hoy», vuelve a la semana).
-- Se **ordena pulsando la cabecera**: por % hecho, proyecto, fecha de
-  fin, prioridad, estado o la última modificación, y se acuerda del orden.
-  Las que ya pasaron su fecha de fin salen en rojo; las nuevas, marcadas.
-- En cada una: **Fichar** (la pone en *Añadir apunte*), abrirla en
-  ProyectosTIC o hacerla favorita. Las de proyectos que tienes ocultos no
-  salen, solo se cuentan.
-
-**Jornada y permisos**
-- *Herramientas → Jornada y permisos*: cambia tu jornada cuando quieras (si
-  cambias de servicio u horario) sin pasar por todo el asistente.
-- **Cada servicio lo cuenta a su manera**, y ahora se puede elegir:
-  - el **desayuno** se descuenta en la jornada normal, en la de verano, en
-    las dos o en ninguna;
-  - lo que cuenta **un día de permiso** (asuntos propios, vacaciones…) en
-    cada temporada: por ejemplo, 7 h en invierno y 5 h en verano;
-  - un **permiso por horas** (médico, deber inexcusable…) se descuenta de lo
-    que fichas o de la jornada oficial con desayuno, igual si lo marcas en el
-    día que si lo imputas en ProyectosTIC. Por defecto, de lo que fichas.
-
 **Aviso diario de fichaje**
 - **Campana en la barra** con la hora del aviso («🔔 14:00»). Un clic para
   activarlo, cambiar la hora o quitarlo; la hora se queda hasta que la cambies.
@@ -168,57 +206,6 @@ instalada aparece en el pie de la ventana.
   ventanita aunque hoy no te falte nada (el aviso de verdad solo sale si
   faltan horas). Desde la prueba no se ficha.
 
-**Crear, modificar y duplicar tareas de ProyectosTIC**
-- Solo si ProyectosTIC te da permiso para crear tareas en algún proyecto. Si
-  no lo tienes, no aparece nada de esto y la ventana sigue como siempre.
-- Botón **«Tareas»**, en la barra de arriba junto a *Por completar*: desde
-  ahí se crean, se modifican y se duplican. Va aparte de *Añadir apunte*
-  porque una tarea no es un apunte: la tarea es lo que hay en ProyectosTIC y
-  el apunte, las horas que fichas en ella.
-- **Nueva tarea** (también Ctrl+N y *Archivo*): crea una tarea sin salir de
-  FichaCSIRC, con su título, proyecto, tipo, descripción y tiempo estimado.
-  Antes de crearla ves cómo va a quedar y, al crearla, queda en el formulario
-  lista para fichar (si es para otra persona, no: el aviso dice para quién).
-- Los **proyectos salen por orden alfabético**, para encontrar antes el tuyo.
-- **De cuál cuelga**: eliges la tarea madre en el árbol de tareas abiertas del
-  proyecto. Si no eliges ninguna, cuelga directamente del proyecto.
-- Desde **Buscar tarea**: si la que buscas no existe, **＋ Nueva tarea…** la
-  crea con lo que hayas escrito en el filtro.
-- **Plantillas de tarea**: guarda lo que repites (proyecto, tipo, de cuál
-  cuelga, tiempo estimado, descripción) y rellena la tarea con un clic. Un
-  asterisco en el título marca lo que cambia cada vez, como el número de
-  ticket: queda seleccionado para escribir encima.
-- **Asignada a**: al crear una tarea eliges si es para ti, para nadie o para
-  otra persona del proyecto. La lista es la de ProyectosTIC: los miembros de
-  ese proyecto a los que se les pueden asignar tareas.
-- **Modificar una tarea** (botón «Tareas», o *Archivo*): título, de
-  cuál cuelga, tiempo estimado, a quién está asignada y descripción. Sirve
-  para ponerle la tarea madre que se te olvidó o para pasársela a un
-  compañero. Solo se cambia lo que tocas y lo ves antes de guardar.
-- **Duplicar una tarea con todas las que cuelgan de ella**, en el mismo
-  proyecto o en otro: con otro nombre, cambiando un texto en todos los títulos
-  (2026 por 2027) y sin horas imputadas. Ves el árbol antes de crear nada; si
-  una tarea falla, se para ahí y puedes seguir desde esa.
-- Si ProyectosTIC pide un dato que FichaCSIRC no rellena (un campo propio
-  obligatorio), te lo dice antes y te lleva a la web.
-- En la cabecera, en broma: **Nivel dios** si puedes crear tareas y **Nivel
-  loser** si no. Al pasar el ratón explica cada nivel y dice en qué proyectos
-  puedes crearlas.
-- Si ProyectosTIC te deja modificar tareas pero no crearlas, el botón
-  «Tareas» aparece igualmente, solo con *Modificar una tarea*.
-- «Nueva tarea» se abre en el último proyecto en el que creaste una; la primera
-  vez, en el de la tarea que tengas puesta en *Añadir apunte*.
-
-**Además**
-- Más de 80 arreglos de una revisión completa. Entre ellos: «He olvidado el
-  PIN» ya se ve sobre la pantalla de bloqueo y «Nunca» quita de verdad el
-  bloqueo por inactividad; dos «+» seguidos no mezclan las tareas; Guardar en
-  INARI no borra lo elegido; los permisos de minutos sueltos (1:20) ya no se
-  quedan en *Por completar*; un día entero de permiso en verano no cuenta como
-  exceso; «Al día ✔» no cuenta las horas de días que aún no han llegado; tras
-  actualizar se conservan *Iniciar con Windows* y las novedades; la barra fija
-  ya no tapa la de *Por completar*.
-
 **Icono junto al reloj**
 - **«Completar hoy con…»** tu tarea habitual, desde el menú del icono y sin
   abrir la ventana. El icono dice también cuántos días tienes por completar.
@@ -227,6 +214,12 @@ instalada aparece en el pie de la ventana.
   de «hoy» se mueve y vuelven a salir los avisos de la semana y del mes.
 - **Una sola FichaCSIRC abierta**: si estaba escondida junto al reloj, el
   acceso del escritorio la muestra en vez de abrir otra que no se veía.
+
+**Además**
+- Muchos arreglos de una revisión completa. Entre ellos: «He olvidado el PIN»
+  ya se ve sobre la pantalla de bloqueo, «Nunca» quita de verdad el bloqueo
+  por inactividad, Guardar en INARI no borra lo elegido y «Al día ✔» ya no
+  cuenta horas de días que aún no han llegado.
 
 ---
 

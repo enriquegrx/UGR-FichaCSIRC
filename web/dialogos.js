@@ -4607,7 +4607,7 @@ async function dlgNovedades(tras = null) {
   const caja = el("div", { class: "novedades" });
   for (const b of visibles) {
     caja.append(el(b.estilo === "version" ? "h4" : "p", { class: b.estilo,
-      text: b.estilo === "punto" ? `•  ${b.texto}` : b.texto }));
+      text: b.estilo === "punto" ? `•  ${b.texto}` : b.estilo === "subpunto" ? `◦  ${b.texto}` : b.texto }));
   }
   const botones = [cerrarBoton];
   if (tras) {
@@ -4630,7 +4630,7 @@ async function dlgTecnologia() {
   const caja = el("div", { class: "novedades" });
   for (const b of bloques) {
     caja.append(el(b.estilo === "version" ? "h4" : "p", { class: b.estilo,
-      text: b.estilo === "punto" ? `•  ${b.texto}` : b.texto }));
+      text: b.estilo === "punto" ? `•  ${b.texto}` : b.estilo === "subpunto" ? `◦  ${b.texto}` : b.texto }));
   }
   const botones = [cerrarBoton];
   if (st.ini?.github) botones.unshift({ texto: "Ver el código en GitHub", izquierda: true,

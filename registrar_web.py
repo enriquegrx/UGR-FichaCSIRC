@@ -3420,7 +3420,7 @@ class Api:
                 out.append({"estilo": "apartado", "texto": sin(limpio)})
             elif limpio.startswith("- "):
                 volcar()
-                actual.update(estilo="punto", texto=sin(limpio[2:]))
+                actual.update(estilo="subpunto" if ln[:1] in (" ", "\t") else "punto", texto=sin(limpio[2:]))
             elif limpio:
                 actual["texto"] = (actual["texto"] + " " + sin(limpio)).strip()
             else:

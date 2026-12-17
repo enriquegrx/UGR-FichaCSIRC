@@ -471,6 +471,7 @@ kbd { font: 12px ui-monospace, Consolas, monospace; background: var(--fondo); bo
 .novedades p { margin: 3px 0; }
 .novedades p.apartado { font-weight: 700; margin-top: 8px; }
 .novedades p.punto { padding-left: 14px; text-indent: -10px; }
+.novedades p.subpunto { padding-left: 34px; text-indent: -10px; }
 
 /* ---------- asistente de configuracion (configurar.html) ---------- */
 .pasos { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; counter-reset: paso; flex-wrap: wrap; }
