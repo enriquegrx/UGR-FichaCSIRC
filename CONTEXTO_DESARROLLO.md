@@ -88,6 +88,11 @@ Ver `README.md` para la definición completa y el historial de decisiones.
   los desinstaladores de la rc.10 en adelante: el de la versión ya instalada es
   el que se ejecuta. Al actualizar desde la app (`/UPDATE`) no se desinstala
   antes, así que no pasaba.
+- **4.0.0 (17-12-2026), definitiva**: `rust/tauri` a `main` y etiqueta
+  `v4.0.0`; la 3.2.2 la recibe con su actualizador. Novedades de la 4.0.0
+  ordenadas por uso (crear y asignar tareas, lo segundo), sin los arreglos de
+  cosas que solo existieron en las rc, y con subpuntos sangrados (estilo
+  `subpunto` en `md_a_bloques` y `_md_a_bloques`).
 
 ## Estructura de la versión 3 (Python)
 Lo que sigue describe la app de Python (3.0 a 3.2.2). Ya no se publica, pero su
